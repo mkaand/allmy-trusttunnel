@@ -8,7 +8,7 @@ import (
 )
 
 const API = "1"
-const Release = "v0.1.3"
+const Release = "v0.1.4"
 
 var Invalid = errors.New("invalid or stale request")
 var key = regexp.MustCompile("^[a-z0-9][a-z0-9_.-]{0,47}$")
@@ -20,15 +20,20 @@ type Client struct {
 	Enabled                  bool
 	Created, Modified        int64
 }
+// Received and Sent retain the raw upstream inbound and outbound counters, respectively.
+// In v1.3.1 these are client download and upload (see upstream pipe.rs).
 type Counters struct{ Connections, Received, Sent *int64 }
 type Stats struct {
  Counters
  Users map[string]Counters
  Sampled int64
  Epoch string
+ Status string
+ ClientStatus string
 }
 type Snapshot struct {
 	API, Revision, Receipt, Server, State, Transport, Address, Hostname, Expires, Manager, Zone, Access string
+	Protocols []string // Configured listener codecs, not negotiated client sessions.
 	Clients                                                                                             []Client
 	Stats                                                                                               Stats
 	ReadOnly                                                                                            bool

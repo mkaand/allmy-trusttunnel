@@ -51,6 +51,7 @@ type Snapshot = {
   Server: string;
   State: string;
   Transport: string;
+  Protocols?: string[];
   Address: string;
   Hostname: string;
   Expires: string;
@@ -65,6 +66,8 @@ type Snapshot = {
     Users?: Record<string, {Connections: number | null; Received: number | null; Sent: number | null}>;
     Sampled?: number;
     Epoch?: string;
+    Status?: string;
+    ClientStatus?: string;
   };
   ReadOnly: boolean;
   Refreshed: number;
@@ -225,6 +228,10 @@ function ActivityList({
     </>
   );
 }
+function listenerProtocols(s: Snapshot) {
+  const names:Record<string,string>={http1:"HTTP/1.1 over TLS",http2:"HTTP/2 over TLS",http3:"HTTP/3 over QUIC"};
+  return s.Protocols?.length?s.Protocols.map(p=>names[p]??p).join(" · "):"Listener configuration unavailable";
+}
 function Summary({ s, go }: { s: Snapshot; go: (page: string) => void }) {
   const n = s.Clients.length,
     en = s.Clients.filter((d) => d.Enabled).length;
@@ -248,7 +255,7 @@ function Summary({ s, go }: { s: Snapshot; go: (page: string) => void }) {
           <h2>{healthy ? "Server online" : "Check server"}</h2>
           <p>
             {s.Hostname} <span>·</span>{" "}
-            {s.Transport === "http2" ? "HTTP/2 over TLS" : s.Transport}
+            {listenerProtocols(s)} <small>(configured)</small>
           </p>
           <div className="mini">
             <Server size={15} /> TrustTunnel {s.Server}
@@ -280,7 +287,7 @@ function Summary({ s, go }: { s: Snapshot; go: (page: string) => void }) {
           },
         )}
       </div>
-      <div className="grid">
+      <div className="overview-stack">
         <Traffic snapshot={s} />
         <section className="card">
           <h3>
@@ -660,7 +667,8 @@ function Settings({ s, refresh }: { s: Snapshot; refresh: () => void }) {
             ? date(Date.parse(s.Expires) / 1000, s.Zone)
             : "Unverified"}
         </Line>
-        <Line name="Transport">{s.Transport}</Line>
+        <Line name="Configured listeners">{listenerProtocols(s)}</Line>
+        <Line name="Profile transport">{s.Transport}</Line>
         <Line name="Server">{s.State}</Line>
       </section>
       <section className="card">

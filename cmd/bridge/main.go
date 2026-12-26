@@ -185,8 +185,22 @@ func (c Settings) snapshot() (m.Snapshot, error) {
 		s.State = "unavailable"
 	}
 	_, s.Expires, _ = c.cert()
-	s.Stats = readMetrics(c.Main)
- if s.Stats.Sampled != 0 { s.Stats.Epoch, _ = c.execute("/usr/bin/systemctl", "show", "--property=ExecMainStartTimestampMonotonic", "--value", c.Unit) }
+	cfg, _ := toml.LoadFile(c.Main)
+ s.Protocols = configuredProtocols(cfg)
+ epoch := func() string {
+  value, _ := c.execute("/usr/bin/systemctl", "show", "--property=ExecMainStartTimestampMonotonic", "--value", c.Unit)
+  if n, err := strconv.ParseUint(value, 10, 64); err != nil || n == 0 {return ""}
+  return value
+ }
+ before := epoch()
+ s.Stats = readMetrics(cfg, ver)
+ if s.Stats.Sampled != 0 {
+  after := epoch()
+  if before == "" || before != after {
+   // A restart during either scrape makes the combined snapshot ambiguous.
+   s.Stats = m.Stats{Status:"unavailable", ClientStatus:"unavailable"}
+  } else {s.Stats.Epoch = after}
+ }
 	return s, nil
 }
 
@@ -204,7 +218,7 @@ func (b *broker) serve(w http.ResponseWriter, r *http.Request) {
 	defer b.mu.Unlock()
 	fail := func() { http.Error(w, "registry unavailable or request rejected", 409) }
 	if r.Method == "GET" && r.URL.Path == "/v1/snapshot" {
-		if b.cached.Refreshed+20 < time.Now().Unix() {
+		if b.cached.Refreshed+20 <= time.Now().Unix() {
 			snap, e := b.config.snapshot()
 			if e != nil {
 				fail()

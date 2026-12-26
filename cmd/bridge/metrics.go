@@ -58,18 +58,45 @@ func parseUsers(data []byte) (map[string]m.Counters,error) {
  }
  return out,nil
 }
-func readMetrics(main string) m.Stats {
- var s m.Stats
- cfg,e:=toml.LoadFile(main)
- if e!=nil {return s}
- addr,_:=cfg.Get("metrics.address").(string)
- host,_,e:=net.SplitHostPort(addr)
- if e!=nil || !net.ParseIP(host).IsLoopback() {return s}
- s.Sampled=time.Now().Unix()
- client:=http.Client{Timeout:2*time.Second,Transport:&http.Transport{DisableKeepAlives:true},CheckRedirect:func(*http.Request,[]*http.Request)error{return m.Invalid}}
- if data,e:=getMetrics(&client,addr,"/metrics");e==nil {s.Counters,_=parseMetrics(data)}
- if enabled,_:=cfg.Get("metrics.per_client_metrics").(bool);enabled {
-  if data,e:=getMetrics(&client,addr,"/clients");e==nil {s.Users,_=parseUsers(data)}
+// Protocols describe configuration only; profile export and the verified TLS probe remain HTTP/2.
+func configuredProtocols(cfg *toml.Tree) []string {
+ var protocols []string
+ if cfg == nil {return protocols}
+ for _, p := range []struct{key, name string}{{"http1","http1"},{"http2","http2"},{"quic","http3"}} {
+  if _, ok := cfg.Get("listen_protocols."+p.key).(*toml.Tree); ok {protocols=append(protocols,p.name)}
  }
+ return protocols
+}
+
+func metricsAddress(cfg *toml.Tree, version string) (string,string) {
+ if cfg==nil {return "", "unavailable"}
+ if strings.TrimPrefix(version,"v")!="1.3.1" {return "", "unsupported"}
+ if !cfg.Has("metrics") {return "", "unconfigured"}
+ addr,_:=cfg.Get("metrics.address").(string)
+ host,port,e:=net.SplitHostPort(addr)
+ n,pe:=strconv.Atoi(port)
+ if e!=nil || pe!=nil || n<1 || n>65535 || !net.ParseIP(host).IsLoopback() {return "", "unsafe_address"}
+ // v1.3.1 metrics.rs constructs Http1Codec; its constructor unwraps HTTP/1 settings.
+ // Never query this known-broken combination or change the native configuration.
+ if _,ok:=cfg.Get("listen_protocols.http1").(*toml.Tree);!ok {return "", "http1_required"}
+ return addr,"available"
+}
+
+func readMetrics(cfg *toml.Tree, version string) m.Stats {
+ var s m.Stats
+ addr,status:=metricsAddress(cfg,version)
+ s.Status=status
+ if status!="available" {return s}
+ s.Status="unavailable"
+ s.ClientStatus="disabled"
+ client:=http.Client{Timeout:2*time.Second,Transport:&http.Transport{DisableKeepAlives:true},CheckRedirect:func(*http.Request,[]*http.Request)error{return m.Invalid}}
+ if data,e:=getMetrics(&client,addr,"/metrics");e==nil {
+  if c,e:=parseMetrics(data);e==nil {s.Counters=c; s.Status="available"}
+ }
+ if enabled,_:=cfg.Get("metrics.per_client_metrics").(bool);enabled {
+  s.ClientStatus="unavailable"
+  if data,e:=getMetrics(&client,addr,"/clients");e==nil {if u,e:=parseUsers(data);e==nil {s.Users=u;s.ClientStatus="available"}}
+ }
+ if s.Status=="available" || s.ClientStatus=="available" {s.Sampled=time.Now().Unix()}
  return s
 }
