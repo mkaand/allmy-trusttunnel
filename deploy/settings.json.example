@@ -1,0 +1,6 @@
+{
+ "URL":"https://manager.example.com","Bind":"0.0.0.0:8080","Zone":"UTC",
+ "Data":"/data","Bridge":"/bridge/agent.sock",
+ "Preview":"/viewer/preview.sock","PreviewOrigin":"http://127.0.0.1:8081",
+ "Auth":"closed"
+}

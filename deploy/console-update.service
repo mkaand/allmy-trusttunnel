@@ -1,0 +1,16 @@
+[Unit]
+Description=Validate and apply an independent console release
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/console
+ExecStart=/usr/bin/python3 -I /srv/console/update.py
+TimeoutStartSec=20min
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LimitCORE=0

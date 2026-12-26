@@ -1,0 +1,30 @@
+[Unit]
+Description=TrustTunnel client registry bridge
+After=network.target
+
+[Service]
+ExecStart=/srv/console/bin/bridge /srv/console/bridge.json
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=125
+UMask=0077
+CapabilityBoundingSet=CAP_CHOWN
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+ReadWritePaths=/srv/console/bridge /srv/console/vault
+InaccessiblePaths=-/run/credentials -/var/lib/docker -/run/docker.sock -/etc/ssh
+MemoryMax=128M
+TasksMax=48
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

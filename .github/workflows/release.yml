@@ -1,0 +1,56 @@
+name: Publish
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+  publish:
+    needs: verify
+    if: github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Publish verified Linux amd64 artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/privacy.py
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)" = "$GITHUB_SHA"
+          grep -Fx "const Release = \"$GITHUB_REF_NAME\"" internal/model/types.go
+          repo="${GITHUB_REPOSITORY,,}"
+          image="ghcr.io/$repo"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            --metadata-file "$RUNNER_TEMP/metadata" -t "$image:$GITHUB_REF_NAME" .
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/metadata")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker buildx imagetools inspect --raw "$image@$digest" > "$RUNNER_TEMP/manifest"
+          test "sha256:$(sha256sum "$RUNNER_TEMP/manifest" | cut -d' ' -f1)" = "$digest"
+          config=$(jq -er .config.digest "$RUNNER_TEMP/manifest")
+          CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w" -o bridge-linux-amd64 ./cmd/bridge
+          jq -n --arg version "$GITHUB_REF_NAME" --arg revision "$GITHUB_SHA" \
+            --arg image "$image@$digest" --arg config "$config" \
+            --arg bridge "$(sha256sum bridge-linux-amd64 | cut -d' ' -f1)" \
+            '{version:$version,revision:$revision,image:$image,config:$config,bridge:$bridge}' > release.json
+          sha256sum release.json bridge-linux-amd64 > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "Independent client console for Linux amd64. Verify the manifest and image before deployment." \
+            release.json bridge-linux-amd64 SHA256SUMS
