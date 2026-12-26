@@ -11,7 +11,6 @@ import (
 	"errors"
 	m "example.com/tunnelconsole/internal/model"
 	"fmt"
-	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/skip2/go-qrcode"
 	"io"
 	"io/fs"
@@ -33,13 +32,12 @@ import (
 var bundle embed.FS
 
 type Config struct {
-	URL, Bind, Zone, Data, Bridge, Preview, PreviewOrigin, Admin, AdminOrigin, Auth, Issuer, Audience, JWKS string
+	URL, Bind, Zone, Data, Bridge, Preview, PreviewOrigin, Admin, AdminOrigin, Auth string
 }
 type panel struct {
 	Config
 	*catalog
-	token    string
-	verifier *oidc.IDTokenVerifier
+	token string
 }
 
 func origin(raw string, local bool) bool {
@@ -66,34 +64,12 @@ func (c Config) validate() error {
 		if filepath.IsAbs(c.Admin) && c.Admin != c.Preview && origin(c.AdminOrigin, true) && c.AdminOrigin != c.PreviewOrigin {
 			return nil
 		}
-	case "access", "jwt":
-		if c.Bind == "" || c.Audience == "" || !origin(c.Issuer, false) {
-			return m.Invalid
-		}
-		if c.Auth == "access" && strings.HasSuffix(c.Issuer, ".cloudflareaccess.com") {
+	case "proxy":
+		if c.Bind != "" && origin(c.URL, false) {
 			return nil
-		}
-		if c.Auth == "jwt" {
-			u, e := url.Parse(c.JWKS)
-			if e == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.RawQuery == "" {
-				return nil
-			}
 		}
 	}
 	return m.Invalid
-}
-func (p *panel) initVerifier() {
-	if p.Auth != "access" && p.Auth != "jwt" {
-		return
-	}
-	endpoint := p.JWKS
-	if p.Auth == "access" {
-		endpoint = p.Issuer + "/cdn-cgi/access/certs"
-	}
-	hc := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return m.Invalid }}
-	ctx := oidc.ClientContext(context.Background(), hc)
-	keys := oidc.NewRemoteKeySet(ctx, endpoint)
-	p.verifier = oidc.NewVerifier(p.Issuer, keys, &oidc.Config{ClientID: p.Audience, SupportedSigningAlgs: []string{"RS256"}})
 }
 func (p *panel) identity(r *http.Request, gate string) (string, string) {
 	if gate == "preview" {
@@ -102,36 +78,10 @@ func (p *panel) identity(r *http.Request, gate string) (string, string) {
 	if gate == "local" && p.Auth == "local" {
 		return "socket owner", p.AdminOrigin
 	}
-	if p.verifier == nil || r.Header.Get("X-Forwarded-Proto") != "https" {
-		return "", ""
+	if gate == "public" && p.Auth == "proxy" && r.Header.Get("X-Forwarded-Proto") == "https" {
+		return "external gateway", p.URL
 	}
-	assertion := r.Header.Get("Cf-Access-Jwt-Assertion")
-	if p.Auth == "jwt" {
-		var found bool
-		assertion, found = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !found {
-			return "", ""
-		}
-	}
-	if len(assertion) > 16384 || assertion == "" {
-		return "", ""
-	}
-	t, e := p.verifier.Verify(r.Context(), assertion)
-	if e != nil || t.Subject == "" || t.Expiry.IsZero() || time.Now().After(t.Expiry) {
-		return "", ""
-	}
-	var info struct{ Type, Email string }
-	if t.Claims(&info) != nil || p.Auth == "access" && info.Type != "app" {
-		return "", ""
-	}
-	who := t.Subject
-	if info.Email != "" {
-		who = info.Email
-	}
-	if len(who) > 255 {
-		return "", ""
-	}
-	return who, p.URL
+	return "", ""
 }
 func newCatalog(dbPath, sock string) (*catalog, error) {
 	db, err := connect(dbPath)
@@ -285,7 +235,6 @@ func serve(c Config) error {
 	}
 	defer db.db.Close()
 	p := &panel{Config: c, catalog: db, token: rand.Text()}
-	p.initVerifier()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	var servers []*http.Server
@@ -336,7 +285,7 @@ func main() {
 	data, e := os.ReadFile(os.Args[1])
 	var cfg Config
 	if e != nil || json.Unmarshal(data, &cfg) != nil || cfg.validate() != nil {
-		log.Fatal("Invalid settings. Check the public origin, loopback preview, time zone, data directory and external identity configuration.")
+		log.Fatal("Invalid settings. Check the public origin, loopback preview, time zone, data directory and access mode.")
 	}
 	if len(os.Args) > 2 && os.Args[2] == "health" {
 		cl := http.Client{Timeout: 7 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
