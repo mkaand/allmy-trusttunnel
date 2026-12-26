@@ -62,9 +62,6 @@ func (c Settings) check(p pair) error {
 }
 func (c Settings) generate(p pair, slug string) (m.Profile, error) {
 	var result m.Profile
-	if c.Observe {
-		return result, m.Invalid
-	}
 	a, e := parse(p.Live)
 	if e != nil {
 		return result, e
