@@ -31,7 +31,9 @@ type Settings struct {
 	Port                                                                                                         int
 	Resolvers                                                                                                    []string
 	Peer                                                                                                         int
-	Observe                                                                                                      bool
+	// Observe is accepted only for backward compatibility with existing installations.
+	// The bridge is writable on supported endpoints regardless of this legacy value.
+	LegacyObserve bool `json:"Observe,omitempty"`
 }
 
 func (c Settings) absolute(path string) string {
@@ -154,9 +156,6 @@ func (c Settings) cert() ([]byte, string, error) {
 	return chain, state.PeerCertificates[0].NotAfter.UTC().Format(time.RFC3339), nil
 }
 func (c Settings) restart() error {
-	if c.Observe {
-		return m.Invalid
-	}
 	if _, e := c.execute("/usr/bin/systemctl", "restart", c.Unit); e != nil {
 		return e
 	}
@@ -172,7 +171,7 @@ func (c Settings) restart() error {
 	return m.Invalid
 }
 func (c Settings) snapshot() (m.Snapshot, error) {
-	s := m.Snapshot{API: m.API, Address: c.endpoint(), Hostname: c.Hostname, Transport: c.Protocol, ReadOnly: c.Observe, Refreshed: time.Now().Unix()}
+	s := m.Snapshot{API: m.API, Address: c.endpoint(), Hostname: c.Hostname, Transport: c.Protocol, Refreshed: time.Now().Unix()}
 	ver, e := c.execute(c.Executable, "--version")
 	if e != nil || !regexp.MustCompile("^v?[0-9]+[.][0-9]+[.][0-9]+$").MatchString(ver) {
 		return s, m.Invalid
@@ -239,7 +238,7 @@ func (b *broker) serve(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(snap)
 		return
 	}
-	if b.config.Observe || r.Method != "POST" || r.URL.Path != "/v1/clients" {
+	if r.Method != "POST" || r.URL.Path != "/v1/clients" {
 		http.NotFound(w, r)
 		return
 	}
@@ -315,10 +314,8 @@ func start() error {
 		return errors.New("check installation paths, unit, credentials_file, HTTP/2 support, advertised endpoint and main TLS hostname")
 	}
 	s := store{c.Registry, c.State, c.check, c.restart}
-	if !c.Observe {
-		if e = s.recover(); e != nil {
-			return e
-		}
+	if e = s.recover(); e != nil {
+		return e
 	}
 	if p, e := s.load(); e != nil {
 		return e

@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"github.com/skip2/go-qrcode"
 	"os"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"path/filepath"
 	"testing"
 )
@@ -118,7 +121,6 @@ func TestExportIntegration(t *testing.T) {
 		t.Fatal("discovery")
 	}
 	c.State = t.TempDir()
-	c.Observe = false
 	p := sample(t)
 	out, e := c.generate(p, "example-device")
 	if e != nil {
@@ -146,4 +148,39 @@ func TestCustomPasswordAndDisabledEdit(t *testing.T) {
  q=req(next,"rotate","other","")
  q.Password="short"
  if s.commit(q)==nil{t.Fatal("weak supplied password accepted")}
+}
+
+
+// Old installations may still carry Observe:true. It must not disable normal
+// client management; only the supported endpoint check and request validation apply.
+func TestLegacyObserveDoesNotBlockManagement(t *testing.T) {
+ for _, raw := range []string{`{}`, `{"Observe":true}`, `{"Observe":false}`} {
+  t.Run(raw,func(t *testing.T){
+   dir:=t.TempDir()
+   var c Settings
+   dec:=json.NewDecoder(strings.NewReader(raw))
+   dec.DisallowUnknownFields()
+   if err:=dec.Decode(&c);err!=nil{t.Fatal(err)}
+   c.Install=dir
+   c.Executable=filepath.Join(dir,"endpoint")
+   if err:=os.WriteFile(c.Executable,[]byte("#!/bin/sh\nprintf '1.3.1\\n'\n"),0700);err!=nil{t.Fatal(err)}
+   activated:=0
+   db:=store{filepath.Join(dir,"registry"),dir,func(pair)error{return nil},func()error{activated++;return nil}}
+   p:=sample(t)
+   if err:=write(db.path,p.Live);err!=nil{t.Fatal(err)}
+   b:=broker{config:c,db:db}
+   send:=func(q m.Request)int{
+    payload,err:=json.Marshal(q);if err!=nil{t.Fatal(err)}
+    w:=httptest.NewRecorder()
+    b.serve(w,httptest.NewRequest(http.MethodPost,"/v1/clients",bytes.NewReader(payload)))
+    return w.Code
+   }
+   if got:=send(req(p,"disable","other",""));got!=http.StatusOK{t.Fatalf("management rejected: %d",got)}
+   next,err:=db.load();if err!=nil{t.Fatal(err)}
+   clients,err:=next.inspect();if err!=nil{t.Fatal(err)}
+   if activated!=1||len(clients)!=2||clients[1].Slug!="other"||clients[1].Enabled{t.Fatal("management did not apply")}
+   if err:=os.WriteFile(c.Executable,[]byte("#!/bin/sh\nprintf '1.4.0\\n'\n"),0700);err!=nil{t.Fatal(err)}
+   if got:=send(req(next,"enable","other",""));got!=http.StatusConflict||activated!=1{t.Fatal("unsupported endpoint accepted")}
+  })
+ }
 }

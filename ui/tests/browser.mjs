@@ -21,6 +21,8 @@ test("responsive dashboard and client editor", async () => {
       Modified: 0,
     };
     const snap = {
+      Revision: "test-revision",
+      ReadOnly: false,
       State: "active",
       Zone: "UTC",
       Server: "test",
@@ -118,9 +120,21 @@ test("responsive dashboard and client editor", async () => {
     await form.waitFor({ state: "detached" });
     assert.equal(body.NewSlug, "example-tablet");
     assert.equal(body.Confirm, true);
-    snap.ReadOnly = true;
+    snap.Access = "proxy";
     await p.reload();
-    await p.getByText("Management locked").waitFor();
+    await p.getByLabel("Edit client").waitFor();
+    await open("Settings");
+    await p.getByText("Administrator").waitFor();
+    assert.equal(await p.getByLabel("Activity retention").isDisabled(), false);
+    await open("Devices");
+    snap.ReadOnly = true;
+    snap.Server = "1.4.0";
+    await p.reload();
+    await p.getByText("Unsupported endpoint", {exact:true}).waitFor();
+    assert.equal(await p.getByLabel("Edit client").count(), 0);
+    snap.Revision = "";
+    await p.reload();
+    await p.getByText("Diagnostic preview", {exact:true}).waitFor();
     assert.equal(await p.getByLabel("Edit client").count(), 0);
     assert.ok(await p.getByText("Add client").isDisabled());
     assert.deepEqual(errors, []);

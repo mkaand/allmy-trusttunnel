@@ -4,5 +4,5 @@
  "Unit":"example-endpoint.service","Address":"192.0.2.10","Port":443,
  "Protocol":"http2","Hostname":"vpn.example.com","Profile":"Example","Resolvers":[],
  "Socket":"/srv/console/bridge/agent.sock","State":"/srv/console/vault",
- "Observe":true,"Peer":65532
+ "Peer":65532
 }

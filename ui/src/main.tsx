@@ -672,9 +672,9 @@ function Settings({ s, refresh }: { s: Snapshot; refresh: () => void }) {
           {s.Access === "closed" ? "Public access closed" : s.Access === "proxy" ? "External gateway" : s.Access}
         </Line>
         <Line name="This session">
-          {s.ReadOnly ? "Management locked" : "Administrator"}
+          {!s.ReadOnly ? "Administrator" : s.Revision === "" ? "Diagnostic preview" : "Unsupported endpoint version"}
         </Line>
-        {s.ReadOnly && <p>Management is unavailable until the host operator enables bridge writes for a supported endpoint. Verify the external gateway and block origin bypass before enabling writes.</p>}
+        {s.ReadOnly && <p>{s.Revision === "" ? "This diagnostic preview does not allow changes. Open the configured administration interface to manage clients." : "This endpoint version is not supported for client changes."}</p>}
         <Line name="Time zone">{s.Zone}</Line>
         <label>
           Activity retention
@@ -788,7 +788,7 @@ function App() {
             {s?.ReadOnly && (
               <span className="preview">
                 <Eye />
-                Management locked
+                {s.Revision === "" ? "Diagnostic preview" : "Unsupported endpoint"}
               </span>
             )}
             <button aria-label="Refresh" disabled={busy} onClick={refresh}>
