@@ -3,18 +3,13 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"encoding/json"
 	"errors"
 	m "example.com/tunnelconsole/internal/model"
-	"github.com/go-jose/go-jose/v4"
-	"github.com/go-jose/go-jose/v4/jwt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func fixture(t *testing.T) *panel {
@@ -70,48 +65,37 @@ func TestBoundary(t *testing.T) {
 		t.Fatal("public preview")
 	}
 }
-func TestSignedGateway(t *testing.T) {
+func TestExternalGateway(t *testing.T) {
 	p := fixture(t)
-	key, e := rsa.GenerateKey(rand.Reader, 2048)
-	if e != nil {
-		t.Fatal(e)
+	p.Auth = "proxy"
+	if p.validate() != nil {
+		t.Fatal("valid proxy settings")
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "test", Algorithm: "RS256", Use: "sig"}}})
-	}))
-	defer srv.Close()
-	p.Auth = "jwt"
-	p.Issuer = "https://manager.example.com"
-	p.Audience = "example"
-	p.JWKS = srv.URL
-	p.initVerifier()
-	signer, e := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithHeader("kid", "test"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	for _, x := range []struct {
-		iss, aud, sub string
-		ttl           time.Duration
-		status        int
-	}{{p.Issuer, p.Audience, "operator", time.Hour, 200}, {"wrong", p.Audience, "operator", time.Hour, 403}, {p.Issuer, "wrong", "operator", time.Hour, 403}, {p.Issuer, p.Audience, "operator", -time.Hour, 403}, {p.Issuer, p.Audience, "", time.Hour, 403}} {
-		str, err := jwt.Signed(signer).Claims(map[string]any{"iss": x.iss, "aud": x.aud, "exp": time.Now().Add(x.ttl).Unix(), "sub": x.sub, "type": "app"}).Serialize()
-		if err != nil {
-			t.Fatal(err)
-		}
-		p.Auth = "access"
-		r := httptest.NewRequest("GET", p.URL+"/api/overview", nil)
-		r.Header.Set("Cf-Access-Jwt-Assertion", str)
-		r.Header.Set("X-Forwarded-Proto", "https")
+	for _, tc := range []struct {
+		address, proto, origin, site string
+		want int
+	}{
+		{p.URL, "https", "", "", 200},
+		{p.URL, "http", "", "", 403},
+		{p.URL, "", "", "", 403},
+		{"https://other.example.com", "https", "", "", 403},
+		{p.URL, "https", "https://other.example.com", "", 403},
+		{p.URL, "https", "", "cross-site", 403},
+	} {
+		r := httptest.NewRequest("GET", tc.address+"/api/overview", nil)
+		r.Header.Set("X-Forwarded-Proto", tc.proto)
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("Sec-Fetch-Site", tc.site)
 		w := httptest.NewRecorder()
 		p.route("public").ServeHTTP(w, r)
-		if w.Code != x.status {
-			t.Fatal(w.Code)
+		if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(tc, w.Code)
 		}
-		r.Header.Set("Cf-Access-Jwt-Assertion", str+"broken")
-		w = httptest.NewRecorder()
-		p.route("public").ServeHTTP(w, r)
-		if w.Code != 403 {
-			t.Fatal("signature")
+	}
+	for _, mode := range []string{"access", "jwt", ""} {
+		p.Auth = mode
+		if p.validate() == nil {
+			t.Fatal("unsupported mode", mode)
 		}
 	}
 }
