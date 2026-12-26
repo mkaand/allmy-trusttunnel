@@ -29,7 +29,7 @@ test("responsive dashboard and client editor", async () => {
       Hostname: "vpn.example.com",
       Address: "192.0.2.10",
       Transport: "http2",
-      Stats: {},
+      Stats: {Connections:1,Received:3000,Sent:9000,Sampled:120,Epoch:"test-epoch",Users:{"example-device":{Connections:1,Received:1000,Sent:5000}}},
       Clients: [client],
       Access: "local",
       Retention: 90,
@@ -39,6 +39,7 @@ test("responsive dashboard and client editor", async () => {
       const url = new URL(r.request().url());
       if (url.hostname !== "manager.example.com") return r.abort();
       if (url.pathname === "/api/overview") return r.fulfill({ json: snap });
+      if (url.pathname === "/api/traffic") return r.fulfill({ json: [{At:100,Epoch:"test-epoch",Connections:1,Received:0,Sent:0},{At:120,Epoch:"test-epoch",Connections:1,Received:3000,Sent:9000}] });
       if (url.pathname === "/api/trail")
         return r.fulfill({
           json: [
@@ -62,6 +63,8 @@ test("responsive dashboard and client editor", async () => {
     });
     await p.goto("https://manager.example.com");
     await p.getByText("Server online").waitFor();
+    await p.getByRole("img",{name:"Recent measured download and upload bitrate"}).waitFor();
+    assert.ok(await p.getByText("3.6 Kbps · 9.0 KB").isVisible());
     const open = async (name) =>
       p.getByRole("link", { name, exact: true }).click();
     for (const width of [1366, 820, 390, 320]) {
@@ -93,11 +96,16 @@ test("responsive dashboard and client editor", async () => {
           });
       }
     }
-    for (const mode of ["dark", "light", "system"]) {
-      await p.getByRole("button", { name: mode, exact: true }).click();
-      await p.reload();
-      await p.locator('html[data-theme="' + mode + '"]').waitFor();
-    }
+    await p.getByRole("switch", {name:"Switch to dark theme"}).click();
+    await p.reload();
+    await p.locator('html[data-theme="dark"][data-theme-mode="dark"]').waitFor();
+    await p.getByRole("switch", {name:"Switch to light theme"}).click();
+    await p.locator('html[data-theme="light"][data-theme-mode="light"]').waitFor();
+    await p.getByRole("button", {name:"Use automatic system theme"}).click();
+    await p.reload();
+    await p.locator('html[data-theme="light"][data-theme-mode="system"]').waitFor();
+    await p.emulateMedia({colorScheme:"dark"});
+    await p.locator('html[data-theme="dark"][data-theme-mode="system"]').waitFor();
     await open("Devices");
     await p.getByLabel("Edit client").click();
     const form = p.locator("dialog");
@@ -112,7 +120,7 @@ test("responsive dashboard and client editor", async () => {
     assert.equal(body.Confirm, true);
     snap.ReadOnly = true;
     await p.reload();
-    await p.getByText("Read-only preview").waitFor();
+    await p.getByText("Management locked").waitFor();
     assert.equal(await p.getByLabel("Edit client").count(), 0);
     assert.ok(await p.getByText("Add client").isDisabled());
     assert.deepEqual(errors, []);

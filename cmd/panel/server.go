@@ -176,7 +176,11 @@ func (p *panel) route(gate string) http.Handler {
 				return
 			}
 			send(ds)
-		case r.Method == "GET" && r.URL.Path == "/api/trail":
+		case r.Method == "GET" && r.URL.Path == "/api/traffic":
+   points, e := p.traffic(r.URL.Query().Get("client"))
+   if e != nil { http.Error(w, "Traffic unavailable", 409); return }
+   send(points)
+  case r.Method == "GET" && r.URL.Path == "/api/trail":
 			n, _ := strconv.Atoi(r.URL.Query().Get("page"))
 			if n < 0 || n > 1000 {
 				n = 0
@@ -263,10 +267,17 @@ func serve(c Config) error {
 	tick := time.NewTicker(6 * time.Hour)
 	defer tick.Stop()
 	p.prune()
-	for {
+ // Collect even when no browser is open; no native configuration changes.
+ trafficTick := time.NewTicker(20*time.Second)
+ defer trafficTick.Stop()
+ collect := func(){ sampleCtx, stop := context.WithTimeout(ctx, 12*time.Second); defer stop(); p.collectTraffic(sampleCtx) }
+ collect()
+ for {
 		select {
 		case <-tick.C:
 			p.prune()
+  case <-trafficTick.C:
+   collect()
 		case <-ctx.Done():
 			stop, done := context.WithTimeout(context.Background(), 95*time.Second)
 			defer done()

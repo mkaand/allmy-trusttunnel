@@ -128,3 +128,22 @@ func TestExportIntegration(t *testing.T) {
 		t.Fatal("local QR")
 	}
 }
+
+func TestCustomPasswordAndDisabledEdit(t *testing.T) {
+ dir:=t.TempDir()
+ restarts,checks:=0,0
+ s:=store{filepath.Join(dir,"registry"),dir,func(pair)error{checks++;return nil},func()error{restarts++;return nil}}
+ p:=sample(t)
+ if write(s.path,p.Live)!=nil{t.Fatal("write")}
+ if s.commit(req(p,"disable","other",""))!=nil{t.Fatal("disable")}
+ p,_=s.load()
+ q:=req(p,"rotate","other","")
+ q.Password="synthetic passphrase example"
+ if s.commit(q)!=nil{t.Fatal("rotate")}
+ next,_:=s.load()
+ r,_:=parse(next.Disabled)
+ if restarts!=1||checks!=1||!bytes.Equal(p.Live,next.Live)||r.rows[0].Get("password")!=q.Password{t.Fatal("disabled edit touched live or lost password")}
+ q=req(next,"rotate","other","")
+ q.Password="short"
+ if s.commit(q)==nil{t.Fatal("weak supplied password accepted")}
+}

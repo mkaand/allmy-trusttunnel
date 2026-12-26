@@ -8,7 +8,7 @@ import (
 )
 
 const API = "1"
-const Release = "v0.1.1"
+const Release = "v0.1.2"
 
 var Invalid = errors.New("invalid or stale request")
 var key = regexp.MustCompile("^[a-z0-9][a-z0-9_.-]{0,47}$")
@@ -20,7 +20,13 @@ type Client struct {
 	Enabled                  bool
 	Created, Modified        int64
 }
-type Stats struct{ Connections, Received, Sent *int64 }
+type Counters struct{ Connections, Received, Sent *int64 }
+type Stats struct {
+ Counters
+ Users map[string]Counters
+ Sampled int64
+ Epoch string
+}
 type Snapshot struct {
 	API, Revision, Receipt, Server, State, Transport, Address, Hostname, Expires, Manager, Zone, Access string
 	Clients                                                                                             []Client
@@ -29,7 +35,7 @@ type Snapshot struct {
 	Refreshed                                                                                           int64
 }
 type Request struct {
-	Action, Slug, NewSlug, Revision, Nonce string
+	Action, Slug, NewSlug, Revision, Nonce, Password string
 	Confirm                                bool
 }
 
@@ -37,7 +43,8 @@ func (q Request) Valid() bool {
 	if !Valid(q.Slug) || q.Revision == "" {
 		return false
 	}
-	if q.Action == "profile" {
+	if q.Password != "" && (q.Action != "rotate" || len(q.Password) < 12 || len(q.Password) > 256 || strings.ContainsAny(q.Password, "\x00\r\n")) { return false }
+ if q.Action == "profile" {
 		return q.NewSlug == ""
 	}
 	return q.Confirm && regexp.MustCompile("^[a-f0-9]{32}$").MatchString(q.Nonce) &&

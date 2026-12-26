@@ -1,4 +1,21 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="ui/public/logo-dark.svg">
+    <img src="ui/public/logo-light.svg" alt="AllMy TrustTunnel Manager" width="560">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/mkaand/allmy-trusttunnel/releases/latest"><img src="https://img.shields.io/badge/releases-GitHub-blue" alt="Release"></a>
+  <a href="https://github.com/mkaand/allmy-trusttunnel/actions/workflows/verify.yml"><img src="https://github.com/mkaand/allmy-trusttunnel/actions/workflows/verify.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="https://github.com/mkaand/allmy-trusttunnel/pkgs/container/allmy-trusttunnel"><img src="https://img.shields.io/badge/GHCR-container-blue" alt="GHCR"></a>
+  <img src="https://img.shields.io/badge/Docker-Compose-2496ed" alt="Docker Compose">
+  <img src="https://img.shields.io/badge/Linux-amd64-FCC624" alt="Linux amd64">
+</p>
+
 # AllMy TrustTunnel Manager
+
+No open-source license is declared in this repository. Do not infer a license from the upstream endpoint.
 
 An independent console for operators of an existing TrustTunnel endpoint. The web application manages client identities and annotations. Operators retain responsibility for the VPN installation, network policy, certificates, DNS, access gateway and server upgrades. This project has no affiliation with the TrustTunnel maintainers.
 
@@ -6,7 +23,7 @@ An independent console for operators of an existing TrustTunnel endpoint. The we
 
 The initial adapter targets Linux amd64, systemd, file-based credentials and HTTP/2 over verified TLS. TrustTunnel 1.3.1 has been checked for discovery and official TOML and deep-link export with synthetic credentials. Registry edits and failure recovery use isolated fixtures. A live endpoint restart is outside the automated suite. Other detected versions remain read-only. Use an installation whose executable and configuration files are owned by the bridge user, with no group or world write access. Symlinks at these file paths are rejected.
 
-The bridge reads `credentials_file`, the HTTP/2 listener and the main TLS host list. Explicitly supply the advertised address when the bind address is private or unspecified. Override the public port for NAT and set `Probe` to the reachable local TLS listener if necessary. The TLS name is independent of the address. The bridge checks the certificate chain, hostname and h2 ALPN. It reads aggregate sessions and byte counters from an already configured loopback metrics endpoint. Missing counters appear as N/A. A registered account does not imply a connection.
+The bridge reads `credentials_file`, the HTTP/2 listener and the main TLS host list. Explicitly supply the advertised address when the bind address is private or unspecified. Override the public port for NAT and set `Probe` to the reachable local TLS listener if necessary. The TLS name is independent of the address. The bridge checks the certificate chain, hostname and h2 ALPN. It reads aggregate sessions and byte counters from an already configured loopback metrics endpoint. TrustTunnel 1.3.1 also supports per-user counters via the opt-in /clients endpoint. The manager discards IPs and filters usernames against the registry. Missing counters appear as N/A. A registered account does not imply a session.
 
 ## Build and verification
 
@@ -47,19 +64,25 @@ The default `closed` mode rejects all web requests on TCP. Connect through an SS
 
 For private administration use `Auth` set to `local`, a separate absolute `Admin` socket path and a distinct loopback `AdminOrigin`. For an externally protected installation use HTTPS at the configured `URL`. The console does not authenticate users itself. Configure the external gateway to authenticate every request, including assets and API calls, and block every route that bypasses it. Keep the backend bound to host loopback and restrict local access to trusted operators. Forward only the expected Host and overwrite X-Forwarded-Proto with https at the trusted edge. Disable caching and buffering of credential responses.
 
-After independently verifying the gateway and origin restrictions, set `Auth` to `proxy` in the local settings and recreate the panel. This explicitly delegates all user authentication to the external gateway; no token, issuer, audience, identity header or key endpoint is required. Audit entries identify the external gateway, not individual users. Keep `closed` until the boundary is verified. Existing installations using the removed signed-token modes must explicitly select a supported mode before upgrading. Enable bridge writes only after verifying the access boundary.
+After independently verifying the gateway and origin restrictions, set `Auth` to `proxy` in the local settings and recreate the panel. This explicitly delegates all user authentication to the external gateway; no token, issuer, audience, identity header or key endpoint is required. Audit entries identify the external gateway, not individual users. Keep `closed` until the boundary is verified. Existing installations using the removed signed-token modes must explicitly select a supported mode before upgrading. Enable bridge writes only after verifying the access boundary. Set the instance bridge setting `Observe` to `false` and restart only the Manager bridge; do not restart the native endpoint merely to enable management. Keep the local preview socket restricted as a diagnostic/health interface; it cannot mutate the registry. Existing safety settings are not overwritten by an image update.
 
 Test unauthenticated denial at the gateway, authenticated access, profile response caching and the read-only preview separately. Enable changes only after checking these boundaries and testing the integration on a disposable endpoint.
 
 ## Client operations
 
-Choose Devices to search and filter accounts, change display names independently of usernames, suspend access, rotate a password or remove an identity. Names use up to 48 lowercase letters, digits, dots, underscores or hyphens, beginning with a letter or digit and excluding consecutive dots. Unknown creation dates remain unknown. Usernames are real authentication identities. Renaming retains the password and audit history. Reimport the profile on affected devices. Metadata-only edits touch SQLite without restarting the server.
+Choose Devices to search and filter accounts, change display names independently of usernames, suspend access, rotate a password (secure random by default, or a supplied password of 12–256 bytes) or remove an identity. Operator-supplied passwords are never written into the panel SQLite intent or audit, only the protected host credential transaction. Names use up to 48 lowercase letters, digits, dots, underscores or hyphens, beginning with a letter or digit and excluding consecutive dots. Unknown creation dates remain unknown. Usernames are real authentication identities. Renaming retains the password and audit history. Reimport the profile on affected devices. Metadata-only edits touch SQLite without restarting the server.
 
 For enabled clients select Connection profile to request the official export. The bridge stages the candidate registry and public certificate chain in a temporary private directory. It checks the generated endpoint, TLS verification, authentication fields and protocol before the console renders a QR code locally. Protect the clipboard and downloaded files. Profile content is excluded from SQLite and audit records.
 
 Credential writes use a revision check, exclusive lock, semantic TOML round trip, upstream exporter validation, durable journal and same-directory atomic replacements. Formatting and comments may change. Suspended credentials remain in the private vault. When no account is enabled, an inaccessible random sentinel keeps the registry nonempty. Changes to live credentials require confirmation and interrupt sessions. After restart the bridge checks systemd and verified TLS. An interrupted write is recovered before the bridge accepts requests. SQLite records an intent before submission and reconciles it with the bridge receipt after a lost response. An unexpected third-party edit during recovery blocks reconciliation. Investigate with the service stopped and retain the transaction files until resolved.
 
+## Traffic monitoring
+
+TrustTunnel v1.3.1 documents aggregate counters and per-user attribution in [METRICS.md](https://github.com/TrustTunnel/TrustTunnel/blob/v1.3.1/METRICS.md) and [CONFIGURATION.md](https://github.com/TrustTunnel/TrustTunnel/blob/v1.3.1/CONFIGURATION.md). Configure the upstream metrics listener on a trusted loopback address only (for example, 127.0.0.1:1987) and opt in to per-client metrics if authorized. This is a native endpoint configuration change; plan and approve any native restart separately. The manager never enables the listener itself. Aggregate inbound means client upload; outbound means client download. Values are endpoint-process totals. Rates are measured counter deltas, never estimates; missing samples and restarts break the series. The manager samples every 20 seconds even when the browser is closed. SQLite history is bounded to 24 hours and 100,000 total rows, with up to 720 recent samples displayed per selected scope. History contains only usernames, counters and sample time/process epoch; no IPs or credentials. The UI refreshes while visible.
+
 ## Releases and updates
+
+Maintain only master as a persistent branch. Development uses temporary branches and pull requests. Enable GitHub automatic deletion of merged head branches; remove obsolete branches only after confirming all their work is represented in master. Keep release tags and unmerged work.
 
 Require passing pull request checks on master and restrict tag creation. Use a private package linked to the private repository. A matching semantic version tag at the tip of master runs verification again and publishes the single-platform image, release metadata, bridge and checksums. Verify package visibility and the release before the first deployment. Protect release assets and tags against replacement. Publication authority is a trust boundary because a release includes a privileged bridge.
 
