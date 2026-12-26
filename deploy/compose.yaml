@@ -1,0 +1,27 @@
+name: tunnel-console
+services:
+  panel:
+    image: ${PANEL_IMAGE:?Set the verified immutable image reference}
+    user: "${PANEL_UID:?Set a dedicated numeric uid}:${PANEL_UID}"
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 192m
+    cpus: 0.75
+    pids_limit: 64
+    ulimits:
+      core: 0
+    ports:
+      - "127.0.0.1:${LOCAL_PORT:?Choose the host port}:8080"
+    volumes:
+      - ./settings.json:/settings.json:ro
+      - ./bridge:/bridge:ro
+      - ./viewer:/viewer
+      - ./data:/data
+    logging:
+      driver: local
+      options: {max-size: "4m", max-file: "3"}
+    networks: [console]
+networks:
+  console: {driver: bridge}

@@ -1,0 +1,401 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	m "example.com/tunnelconsole/internal/model"
+	"fmt"
+	"github.com/pelletier/go-toml"
+	"golang.org/x/sys/unix"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type Settings struct {
+	Install, Executable, Main, Registry, Hosts, Unit, State, Socket, Address, Hostname, Protocol, Profile, Probe string
+	Port                                                                                                         int
+	Resolvers                                                                                                    []string
+	Peer                                                                                                         int
+	Observe                                                                                                      bool
+}
+
+func (c Settings) absolute(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(c.Install, path)
+}
+func (c *Settings) discover() error {
+	if !filepath.IsAbs(c.Install) || !filepath.IsAbs(c.Socket) || !filepath.IsAbs(c.State) || c.Peer < 1 || c.Executable == "" || c.Main == "" || c.Hosts == "" {
+		return m.Invalid
+	}
+	c.Executable = c.absolute(c.Executable)
+	c.Main = c.absolute(c.Main)
+	c.Hosts = c.absolute(c.Hosts)
+	if !regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.@-]+[.]service$").MatchString(c.Unit) {
+		return m.Invalid
+	}
+	main, e := toml.LoadFile(c.Main)
+	if e != nil {
+		return e
+	}
+	raw, _ := main.Get("credentials_file").(string)
+	if raw == "" {
+		return m.Invalid
+	}
+	if c.Registry != "" && c.absolute(c.Registry) != c.absolute(raw) {
+		return m.Invalid
+	}
+	c.Registry = c.absolute(raw)
+	for _, p := range []string{c.Executable, c.Main, c.Hosts, c.Registry} {
+		st, e := os.Lstat(p)
+		if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0022 != 0 || int(st.Sys().(*syscall.Stat_t).Uid) != os.Getuid() {
+			return m.Invalid
+		}
+	}
+	hosts, e := toml.LoadFile(c.Hosts)
+	if e != nil {
+		return e
+	}
+	entries, ok := hosts.Get("main_hosts").([]*toml.Tree)
+	if !ok || len(entries) == 0 {
+		return m.Invalid
+	}
+	if c.Hostname == "" {
+		c.Hostname, _ = entries[0].Get("hostname").(string)
+	}
+	known := false
+	for _, h := range entries {
+		if h.Get("hostname") == c.Hostname {
+			known = true
+		}
+	}
+	if !known || c.Hostname == "" || !main.Has("listen_protocols.http2") {
+		return m.Invalid
+	}
+	if c.Protocol == "" {
+		c.Protocol = "http2"
+	}
+	if c.Protocol != "http2" {
+		return m.Invalid
+	}
+	listen, _ := main.Get("listen_address").(string)
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return err
+	}
+	if c.Address == "" {
+		ip := net.ParseIP(host)
+		if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || ip.IsPrivate() {
+			return m.Invalid
+		}
+		c.Address = host
+	}
+	if c.Port == 0 {
+		c.Port, _ = strconv.Atoi(port)
+	}
+	if c.Port < 1 || c.Port > 65535 || strings.ContainsAny(c.Address, " /?#@") {
+		return m.Invalid
+	}
+	if c.Probe == "" {
+		if net.ParseIP(host).IsUnspecified() {
+			c.Probe = c.endpoint()
+		} else {
+			c.Probe = listen
+		}
+	}
+	if c.Profile == "" {
+		c.Profile = "TrustTunnel"
+	}
+	return nil
+}
+func (c Settings) endpoint() string { return net.JoinHostPort(c.Address, strconv.Itoa(c.Port)) }
+func (c Settings) execute(bin string, args ...string) (string, error) {
+	ctx, stop := context.WithTimeout(context.Background(), 18*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = c.Install
+	cmd.WaitDelay = time.Second
+	data, e := cmd.Output()
+	if e != nil {
+		return "", m.Invalid
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+func (c Settings) cert() ([]byte, string, error) {
+	conn, e := tls.DialWithDialer(&net.Dialer{Timeout: 4 * time.Second}, "tcp", c.Probe, &tls.Config{ServerName: c.Hostname, NextProtos: []string{"h2"}, MinVersion: tls.VersionTLS12})
+	if e != nil {
+		return nil, "", e
+	}
+	defer conn.Close()
+	state := conn.ConnectionState()
+	if state.NegotiatedProtocol != "h2" {
+		return nil, "", m.Invalid
+	}
+	var chain []byte
+	for _, crt := range state.PeerCertificates {
+		chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: crt.Raw})...)
+	}
+	return chain, state.PeerCertificates[0].NotAfter.UTC().Format(time.RFC3339), nil
+}
+func (c Settings) restart() error {
+	if c.Observe {
+		return m.Invalid
+	}
+	if _, e := c.execute("/usr/bin/systemctl", "restart", c.Unit); e != nil {
+		return e
+	}
+	for i := 0; i < 8; i++ {
+		time.Sleep(350 * time.Millisecond)
+		if _, _, e := c.cert(); e == nil {
+			state, _ := c.execute("/usr/bin/systemctl", "is-active", c.Unit)
+			if state == "active" {
+				return nil
+			}
+		}
+	}
+	return m.Invalid
+}
+func readMetrics(main string) m.Stats {
+	var s m.Stats
+	cfg, e := toml.LoadFile(main)
+	if e != nil {
+		return s
+	}
+	addr, _ := cfg.Get("metrics.address").(string)
+	host, _, e := net.SplitHostPort(addr)
+	if e != nil || !net.ParseIP(host).IsLoopback() {
+		return s
+	}
+	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return m.Invalid }}
+	res, e := client.Get("http://" + addr + "/metrics")
+	if e != nil {
+		return s
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return s
+	}
+	lines := bufio.NewScanner(io.LimitReader(res.Body, 512<<10))
+	for lines.Scan() {
+		f := strings.Fields(lines.Text())
+		if len(f) != 2 {
+			continue
+		}
+		n, e := strconv.ParseFloat(f[1], 64)
+		if e != nil || n < 0 {
+			continue
+		}
+		var dst **int64
+		switch strings.SplitN(f[0], "{", 2)[0] {
+		case "client_sessions":
+			dst = &s.Connections
+		case "inbound_traffic_bytes":
+			dst = &s.Received
+		case "outbound_traffic_bytes":
+			dst = &s.Sent
+		default:
+			continue
+		}
+		if *dst == nil {
+			*dst = new(int64)
+		}
+		**dst += int64(n)
+	}
+	return s
+}
+func (c Settings) snapshot() (m.Snapshot, error) {
+	s := m.Snapshot{API: m.API, Address: c.endpoint(), Hostname: c.Hostname, Transport: c.Protocol, ReadOnly: c.Observe, Refreshed: time.Now().Unix()}
+	ver, e := c.execute(c.Executable, "--version")
+	if e != nil || !regexp.MustCompile("^v?[0-9]+[.][0-9]+[.][0-9]+$").MatchString(ver) {
+		return s, m.Invalid
+	}
+	s.Server = ver
+	if strings.TrimPrefix(ver, "v") != "1.3.1" {
+		s.ReadOnly = true
+	}
+	s.State, _ = c.execute("/usr/bin/systemctl", "is-active", c.Unit)
+	if s.State == "" {
+		s.State = "unavailable"
+	}
+	_, s.Expires, _ = c.cert()
+	s.Stats = readMetrics(c.Main)
+	return s, nil
+}
+
+type broker struct {
+	mu     sync.Mutex
+	config Settings
+	db     store
+	cached m.Snapshot
+}
+
+func (b *broker) serve(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	fail := func() { http.Error(w, "registry unavailable or request rejected", 409) }
+	if r.Method == "GET" && r.URL.Path == "/v1/snapshot" {
+		if b.cached.Refreshed+20 < time.Now().Unix() {
+			snap, e := b.config.snapshot()
+			if e != nil {
+				fail()
+				return
+			}
+			b.cached = snap
+		}
+		if _, err := os.Lstat(b.db.file("pending")); !os.IsNotExist(err) {
+			fail()
+			return
+		}
+		snap := b.cached
+		p, e := b.db.load()
+		if e != nil {
+			fail()
+			return
+		}
+		snap.Clients, e = p.inspect()
+		if e != nil {
+			fail()
+			return
+		}
+		snap.Revision = p.fingerprint()
+		snap.Receipt = b.db.receipt()
+		json.NewEncoder(w).Encode(snap)
+		return
+	}
+	if b.config.Observe || r.Method != "POST" || r.URL.Path != "/v1/clients" {
+		http.NotFound(w, r)
+		return
+	}
+	ver, err := b.config.execute(b.config.Executable, "--version")
+	if err != nil || strings.TrimPrefix(ver, "v") != "1.3.1" {
+		fail()
+		return
+	}
+	var q m.Request
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&q) != nil || decoder.Decode(&struct{}{}) != io.EOF || !q.Valid() {
+		fail()
+		return
+	}
+	if q.Action == "profile" {
+		p, e := b.db.load()
+		if e != nil || p.fingerprint() != q.Revision {
+			fail()
+			return
+		}
+		out, e := b.config.generate(p, q.Slug)
+		if e != nil {
+			fail()
+			return
+		}
+		json.NewEncoder(w).Encode(out)
+		return
+	}
+	b.cached = m.Snapshot{}
+	if b.db.commit(q) != nil {
+		fail()
+		return
+	}
+	fmt.Fprint(w, "{}")
+}
+
+type privateListener struct {
+	*net.UnixListener
+	peer uint32
+}
+
+func (l privateListener) Accept() (net.Conn, error) {
+	for {
+		conn, e := l.AcceptUnix()
+		if e != nil {
+			return nil, e
+		}
+		raw, e := conn.SyscallConn()
+		var u *unix.Ucred
+		if e == nil {
+			e = raw.Control(func(fd uintptr) { u, _ = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) })
+		}
+		if e == nil && u != nil && (u.Uid == l.peer || u.Uid == 0) {
+			return conn, nil
+		}
+		conn.Close()
+	}
+}
+func start() error {
+	syscall.Umask(0077)
+	if len(os.Args) != 2 {
+		return m.Invalid
+	}
+	raw, e := readFile(os.Args[1], false)
+	if e != nil {
+		return e
+	}
+	var c Settings
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.DisallowUnknownFields()
+	if d.Decode(&c) != nil || c.discover() != nil {
+		return errors.New("check installation paths, unit, credentials_file, HTTP/2 support, advertised endpoint and main TLS hostname")
+	}
+	s := store{c.Registry, c.State, c.check, c.restart}
+	if !c.Observe {
+		if e = s.recover(); e != nil {
+			return e
+		}
+	}
+	if p, e := s.load(); e != nil {
+		return e
+	} else if _, e = p.inspect(); e != nil {
+		return e
+	}
+	if st, e := os.Lstat(c.Socket); e == nil && st.Mode()&os.ModeSocket != 0 {
+		os.Remove(c.Socket)
+	}
+	l, e := net.ListenUnix("unix", &net.UnixAddr{Name: c.Socket, Net: "unix"})
+	if e != nil {
+		return e
+	}
+	defer l.Close()
+	if e = os.Chown(c.Socket, -1, c.Peer); e != nil {
+		return e
+	}
+	if e = os.Chmod(c.Socket, 0660); e != nil {
+		return e
+	}
+	b := broker{config: c, db: s}
+	srv := &http.Server{Handler: http.HandlerFunc(b.serve), ReadTimeout: 4 * time.Second, WriteTimeout: 95 * time.Second, IdleTimeout: 10 * time.Second, MaxHeaderBytes: 4096, ErrorLog: log.New(io.Discard, "", 0)}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer cancel()
+	go func() { <-ctx.Done(); l.Close() }()
+	e = srv.Serve(privateListener{l, uint32(c.Peer)})
+	if ctx.Err() != nil {
+		b.mu.Lock()
+		return nil
+	}
+	return e
+}
+func main() {
+	if e := start(); e != nil {
+		log.Print("Bridge startup or recovery failed. Check root-owned paths, endpoint settings, registry format and pending transaction.")
+		os.Exit(1)
+	}
+}
