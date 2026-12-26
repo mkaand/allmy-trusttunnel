@@ -718,8 +718,8 @@ function Settings({ s, refresh }: { s: Snapshot; refresh: () => void }) {
           <LockKeyhole />
           Access & history
         </h3>
-        <Line name="Authentication">
-          {s.Access === "closed" ? "Public access closed" : s.Access}
+        <Line name="Access control">
+          {s.Access === "closed" ? "Public access closed" : s.Access === "proxy" ? "External gateway" : s.Access}
         </Line>
         <Line name="This session">
           {s.ReadOnly ? "Read only" : "Administrator"}
