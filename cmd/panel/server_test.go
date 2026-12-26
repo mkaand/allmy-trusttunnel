@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	m "example.com/tunnelconsole/internal/model"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
