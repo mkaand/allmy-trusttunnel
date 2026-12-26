@@ -17,7 +17,8 @@ import (
 
 type change struct {
 	Action, Slug, NewSlug, Label, Type, Notes, Revision string
-	Confirm                                             bool
+	Password                                            string `json:",omitempty"`
+ Confirm                                             bool
 	Retention                                           int
 }
 type intent struct {
@@ -42,6 +43,7 @@ func connect(path string) (*sql.DB, error) {
  CREATE TABLE IF NOT EXISTS trail(seq INTEGER PRIMARY KEY,stamp INTEGER,identity TEXT,operation TEXT,subject TEXT,outcome TEXT);
  CREATE TABLE IF NOT EXISTS intent(slot INTEGER PRIMARY KEY CHECK(slot=1),packet BLOB);
  CREATE TABLE IF NOT EXISTS prefs(slot INTEGER PRIMARY KEY,retention INTEGER);
+ CREATE TABLE IF NOT EXISTS traffic(stamp INTEGER NOT NULL, slug TEXT NOT NULL, epoch TEXT NOT NULL, sessions INTEGER, received INTEGER, sent INTEGER, UNIQUE(slug,stamp));
  INSERT OR IGNORE INTO prefs VALUES(1,90);`)
 	if e != nil {
 		db.Close()
@@ -146,7 +148,7 @@ func (c *catalog) update(ctx context.Context, op change, who string) (m.Profile,
 	defer c.lock.Unlock()
 	var empty m.Profile
 	snap, e := c.refresh(ctx)
-	if e != nil || snap.ReadOnly || op.Revision != snap.Revision {
+	if e != nil || snap.ReadOnly || op.Revision != snap.Revision || (op.Password != "" && op.Action != "rotate") {
 		return empty, m.Invalid
 	}
 	if op.Action == "retention" {
@@ -199,8 +201,10 @@ func (c *catalog) update(ctx context.Context, op change, who string) (m.Profile,
 	if _, e = rand.Read(id); e != nil {
 		return empty, e
 	}
-	j := intent{op, who, hex.EncodeToString(id), time.Now().Unix()}
-	q := m.Request{Action: op.Action, Slug: op.Slug, NewSlug: op.NewSlug, Nonce: j.Tracking, Revision: op.Revision, Confirm: op.Confirm}
+	password := op.Password
+ op.Password = "" // Never persist operator-supplied credentials in SQLite or audit.
+ j := intent{op, who, hex.EncodeToString(id), time.Now().Unix()}
+ q := m.Request{Action: op.Action, Slug: op.Slug, NewSlug: op.NewSlug, Nonce: j.Tracking, Revision: op.Revision, Confirm: op.Confirm, Password: password}
 	local := op.Action == "edit" || op.Action == "retention"
 	if !local && !q.Valid() {
 		return empty, m.Invalid

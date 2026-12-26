@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -172,54 +171,6 @@ func (c Settings) restart() error {
 	}
 	return m.Invalid
 }
-func readMetrics(main string) m.Stats {
-	var s m.Stats
-	cfg, e := toml.LoadFile(main)
-	if e != nil {
-		return s
-	}
-	addr, _ := cfg.Get("metrics.address").(string)
-	host, _, e := net.SplitHostPort(addr)
-	if e != nil || !net.ParseIP(host).IsLoopback() {
-		return s
-	}
-	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return m.Invalid }}
-	res, e := client.Get("http://" + addr + "/metrics")
-	if e != nil {
-		return s
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return s
-	}
-	lines := bufio.NewScanner(io.LimitReader(res.Body, 512<<10))
-	for lines.Scan() {
-		f := strings.Fields(lines.Text())
-		if len(f) != 2 {
-			continue
-		}
-		n, e := strconv.ParseFloat(f[1], 64)
-		if e != nil || n < 0 {
-			continue
-		}
-		var dst **int64
-		switch strings.SplitN(f[0], "{", 2)[0] {
-		case "client_sessions":
-			dst = &s.Connections
-		case "inbound_traffic_bytes":
-			dst = &s.Received
-		case "outbound_traffic_bytes":
-			dst = &s.Sent
-		default:
-			continue
-		}
-		if *dst == nil {
-			*dst = new(int64)
-		}
-		**dst += int64(n)
-	}
-	return s
-}
 func (c Settings) snapshot() (m.Snapshot, error) {
 	s := m.Snapshot{API: m.API, Address: c.endpoint(), Hostname: c.Hostname, Transport: c.Protocol, ReadOnly: c.Observe, Refreshed: time.Now().Unix()}
 	ver, e := c.execute(c.Executable, "--version")
@@ -236,6 +187,7 @@ func (c Settings) snapshot() (m.Snapshot, error) {
 	}
 	_, s.Expires, _ = c.cert()
 	s.Stats = readMetrics(c.Main)
+ if s.Stats.Sampled != 0 { s.Stats.Epoch, _ = c.execute("/usr/bin/systemctl", "show", "--property=ExecMainStartTimestampMonotonic", "--value", c.Unit) }
 	return s, nil
 }
 
@@ -276,7 +228,13 @@ func (b *broker) serve(w http.ResponseWriter, r *http.Request) {
 			fail()
 			return
 		}
-		snap.Revision = p.fingerprint()
+		// Only current registry usernames are exposed; never return runtime IPs.
+  if snap.Stats.Users != nil {
+   users := make(map[string]m.Counters)
+   for _, client := range snap.Clients { if stat, ok := snap.Stats.Users[client.Slug]; ok { users[client.Slug] = stat } }
+   snap.Stats.Users = users
+  }
+  snap.Revision = p.fingerprint()
 		snap.Receipt = b.db.receipt()
 		json.NewEncoder(w).Encode(snap)
 		return

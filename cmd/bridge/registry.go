@@ -126,7 +126,9 @@ func (p pair) edit(q m.Request) (pair, error) {
 		item := found.rows[idx]
 		switch q.Action {
 		case "rotate":
-			item.Set("password", rand.Text()+rand.Text())
+   password := q.Password
+   if password == "" { password = rand.Text()+rand.Text() }
+   item.Set("password", password)
 		case "rename":
 			item.Set("username", q.NewSlug)
 		case "disable", "enable", "delete":
@@ -304,9 +306,9 @@ func (s store) commit(q m.Request) error {
 	if e != nil {
 		return e
 	}
-	if e = s.verify(next); e != nil {
+	if !slices.Equal(old.Live, next.Live) { if e = s.verify(next); e != nil {
 		return e
-	}
+	} }
 	now, e := s.load()
 	if e != nil || now.fingerprint() != old.fingerprint() {
 		return m.Invalid

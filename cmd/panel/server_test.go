@@ -135,3 +135,16 @@ func TestMetadataAndRecovery(t *testing.T) {
 		t.Fatal("audit")
 	}
 }
+
+func TestPasswordIntentRedaction(t *testing.T) {
+ p:=fixture(t)
+ secret:="synthetic secret example"
+ p.call=func(_ context.Context,q m.Request)(m.Profile,error){
+  if q.Password!=secret{t.Fatal("password not forwarded")}
+  var data string
+  if e:=p.db.QueryRow("SELECT CAST(packet AS TEXT) FROM intent").Scan(&data); e!=nil||strings.Contains(data,secret){t.Fatal("secret persisted")}
+  return m.Profile{},nil
+ }
+ op:=change{Action:"rotate",Slug:"example-device",Password:secret,Revision:"one",Confirm:true}
+ if _,e:=p.update(context.Background(),op,"operator");e!=nil{t.Fatal(e)}
+}

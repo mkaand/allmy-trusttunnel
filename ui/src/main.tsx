@@ -6,14 +6,9 @@ import {
   History,
   Settings2,
   Info,
-  Sun,
-  Moon,
   Monitor,
   ShieldCheck,
   Server,
-  ArrowDownLeft,
-  ArrowUpRight,
-  Radio,
   Eye,
   RefreshCw,
   ChevronRight,
@@ -34,11 +29,14 @@ import {
   Box,
   Clock,
   AlertTriangle,
-  Activity,
   Check,
   LockKeyhole,
 } from "lucide-react";
 import "./styles.css";
+import "./allmy-theme-controls.css";
+import { AllMyThemeControls } from "./AllMyThemeControls";
+import { useThemeAdapter } from "./theme";
+import { Traffic } from "./Traffic";
 type Client = {
   Slug: string;
   Label: string;
@@ -64,6 +62,9 @@ type Snapshot = {
     Connections: number | null;
     Received: number | null;
     Sent: number | null;
+    Users?: Record<string, {Connections: number | null; Received: number | null; Sent: number | null}>;
+    Sampled?: number;
+    Epoch?: string;
   };
   ReadOnly: boolean;
   Refreshed: number;
@@ -106,14 +107,6 @@ const date = (n: number, zone: string) =>
         timeStyle: "short",
       })
     : "Unknown";
-const bytes = (n: number | null) =>
-  n == null
-    ? "N/A"
-    : n < 1024
-      ? n + " B"
-      : n < 1048576
-        ? (n / 1024).toFixed(1) + " KiB"
-        : (n / 1048576).toFixed(1) + " MiB";
 async function api(path: string, body?: object, token?: string) {
   const res = await fetch(
     "/api/" + path,
@@ -137,33 +130,6 @@ async function api(path: string, body?: object, token?: string) {
           : "Cannot reach the console or its host agent. Check the integration settings.",
     );
   return res.json();
-}
-function Switch() {
-  const [choice, choose] = useState(document.documentElement.dataset.theme);
-  return (
-    <div className="theme" aria-label="Color scheme">
-      {[Sun, Monitor, Moon].map((Icon, i) => {
-        const mode = ["light", "system", "dark"][i];
-        return (
-          <button
-            key={mode}
-            title={mode}
-            aria-label={mode}
-            aria-pressed={choice === mode}
-            onClick={() => {
-              choose(mode);
-              document.documentElement.dataset.theme = mode;
-              try {
-                localStorage.setItem("appearance", mode);
-              } catch {}
-            }}
-          >
-            <Icon size={16} />
-          </button>
-        );
-      })}
-    </div>
-  );
 }
 function Line({ name, children }: { name: string; children: ReactNode }) {
   return (
@@ -315,25 +281,7 @@ function Summary({ s, go }: { s: Snapshot; go: (page: string) => void }) {
         )}
       </div>
       <div className="grid">
-        <section className="card">
-          <h3>
-            <Activity />
-            Traffic & sessions
-          </h3>
-          <Line name="Connections">
-            <Radio />
-            {s.Stats.Connections ?? "N/A"}
-          </Line>
-          <Line name="Received">
-            <ArrowDownLeft />
-            {bytes(s.Stats.Received)}
-          </Line>
-          <Line name="Sent">
-            <ArrowUpRight />
-            {bytes(s.Stats.Sent)}
-          </Line>
-          <p>Unavailable counters appear as N/A.</p>
-        </section>
+        <Traffic snapshot={s} />
         <section className="card">
           <h3>
             <History />
@@ -374,7 +322,8 @@ function Dialog({
     [busy, wait] = useState(false),
     [err, error] = useState(""),
     [profile, show] = useState<Profile>(),
-    [copied, mark] = useState(false);
+    [copied, mark] = useState(false),
+    [password, setPassword] = useState("");
   const modal = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     modal.current?.showModal();
@@ -401,6 +350,7 @@ function Dialog({
           Type: v.Type,
           Notes: v.Notes,
           Confirm: true,
+          ...(op === "rotate" ? {Password: password} : {}),
         },
         s.CSRF,
       );
@@ -499,10 +449,10 @@ function Dialog({
         )}
         {op === "rotate" && (
           <p>
-            The old password will stop working. Import a new profile after
-            rotation.
+            The old password will stop working. Leave blank to generate a secure password. Import a new profile after rotation.
           </p>
         )}
+        {op === "rotate" && <label>New password (optional)<input type="password" autoComplete="new-password" maxLength={256} minLength={12} value={password} onChange={e => setPassword(e.target.value)} /></label>}
         {renaming && (
           <p>
             The password stays the same. Reconfigure the device with its new
@@ -722,8 +672,9 @@ function Settings({ s, refresh }: { s: Snapshot; refresh: () => void }) {
           {s.Access === "closed" ? "Public access closed" : s.Access === "proxy" ? "External gateway" : s.Access}
         </Line>
         <Line name="This session">
-          {s.ReadOnly ? "Read only" : "Administrator"}
+          {s.ReadOnly ? "Management locked" : "Administrator"}
         </Line>
+        {s.ReadOnly && <p>Management is unavailable until the host operator enables bridge writes for a supported endpoint. Verify the external gateway and block origin bypass before enabling writes.</p>}
         <Line name="Time zone">{s.Zone}</Line>
         <label>
           Activity retention
@@ -760,6 +711,8 @@ function Settings({ s, refresh }: { s: Snapshot; refresh: () => void }) {
   );
 }
 function App() {
+  const theme = useThemeAdapter();
+  const refreshing = useRef(false);
   const route = () =>
     pages.find((p) => p.toLowerCase() === location.hash.slice(1)) || pages[0];
   const [page, set] = useState(route),
@@ -767,14 +720,18 @@ function App() {
     [err, error] = useState(""),
     [busy, wait] = useState(false);
   const refresh = async () => {
+    if (refreshing.current) return;
+    refreshing.current = true;
     wait(true);
     try {
-      load(await api("overview"));
+      const next: Snapshot = await api("overview");
+      load(next);
       error("");
     } catch (e) {
       error((e as Error).message);
       load(undefined);
     } finally {
+      refreshing.current = false;
       wait(false);
     }
   };
@@ -788,17 +745,17 @@ function App() {
     };
     window.addEventListener("hashchange", navigate);
     refresh();
-    return () => window.removeEventListener("hashchange", navigate);
+    const poll = window.setInterval(() => { if (!document.hidden && !document.querySelector("dialog[open]")) void refresh(); }, 20000);
+    return () => { window.removeEventListener("hashchange", navigate); window.clearInterval(poll); };
   }, []);
   return (
     <>
       <header>
         <div className="wrap">
           <a className="brand" href="#overview">
-            <img src="/mark.svg" alt="" />
-            AllMy <span>TrustTunnel Manager</span>
+            <picture><img src={"/logo-" + theme.resolved + ".svg"} alt="AllMy TrustTunnel Manager" /></picture>
           </a>
-          <Switch />
+          <AllMyThemeControls adapter={theme} />
         </div>
       </header>
       <div className="wrap layout">
@@ -831,7 +788,7 @@ function App() {
             {s?.ReadOnly && (
               <span className="preview">
                 <Eye />
-                Read-only preview
+                Management locked
               </span>
             )}
             <button aria-label="Refresh" disabled={busy} onClick={refresh}>
