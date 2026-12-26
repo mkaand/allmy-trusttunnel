@@ -1,0 +1,69 @@
+# AllMy TrustTunnel Manager
+
+An independent console for operators of an existing TrustTunnel endpoint. The web application manages client identities and annotations. Operators retain responsibility for the VPN installation, network policy, certificates, DNS, access gateway and server upgrades. This project has no affiliation with the TrustTunnel maintainers.
+
+## Compatibility
+
+The initial adapter targets Linux amd64, systemd, file-based credentials and HTTP/2 over verified TLS. TrustTunnel 1.3.1 has been checked for discovery and official TOML and deep-link export with synthetic credentials. Registry edits and failure recovery use isolated fixtures. A live endpoint restart is outside the automated suite. Other detected versions remain read-only. Use an installation whose executable and configuration files are owned by the bridge user, with no group or world write access. Symlinks at these file paths are rejected.
+
+The bridge reads `credentials_file`, the HTTP/2 listener and the main TLS host list. Explicitly supply the advertised address when the bind address is private or unspecified. Override the public port for NAT and set `Probe` to the reachable local TLS listener if necessary. The TLS name is independent of the address. The bridge checks the certificate chain, hostname and h2 ALPN. It reads aggregate sessions and byte counters from an already configured loopback metrics endpoint. Missing counters appear as N/A. A registered account does not imply a connection.
+
+## Build and verification
+
+Use the Go version in `go.mod`, a C compiler and Node 24. Build the UI before compiling the embedded web server.
+
+```sh
+python3 tools/privacy.py
+(cd ui && npm ci && npm run build && npx playwright install chromium --only-shell && npm test)
+python3 tools/privacy.py
+python3 -B tools/test_update.py
+go mod verify
+go vet ./...
+go test ./...
+go build -trimpath ./...
+```
+
+An optional `EP_TEST_SETTINGS` pointing at a trusted bridge configuration enables the exporter integration test. It stages synthetic rows in a temporary directory, executes the installed export CLI and verifies its output without changing the configured registry. Keep this environment variable unset in shared CI. Review the allowlists and run a separate private denylist scan against local instance values before the first commit, each pull request and each release. The generic scanner catches common leaks and cannot identify every private string. Inspect the complete staged diff, workflow logs and image metadata before publication.
+
+## Instance layout
+
+Keep the entire instance outside the source tree. The paths in `deploy` are examples. Use a dedicated mode 0700 root-owned directory, with no shared group or untrusted writers. Set up these entries before the first start.
+
+| Entry | Access and purpose |
+| --- | --- |
+| `bridge.json` | Root 0600. Start with `bridge.json.example` and `Observe` enabled. |
+| `settings.json` | Root 0640, readable by the dedicated application group. Start with `settings.json.example`. |
+| `bin` and `vault` | Root 0700. The latter holds suspended identities, the lock, recovery journal and receipt. |
+| `bridge` | Root 0750, dedicated application group. The broker owns the socket and validates Linux peer credentials. |
+| `viewer` and `data` | Dedicated application UID and GID, mode 0700. Contains the SSH socket and SQLite WAL database respectively. |
+| `compose.yaml` and `.env` | Install the Compose template and supply `PANEL_UID` and `LOCAL_PORT`. Match the numeric UID and GID to `Peer`, accounting for namespace remapping. The updater supplies `PANEL_IMAGE`. |
+| `updater.json` | Root 0600. Set `Repository` to the exact repository name including owner and `RepositoryID` to its numeric ID. |
+
+Install the bridge unit under its supplied name and adjust the example paths. Keep the systemd sandbox. For authorized writes add only the parent of the registry to `ReadWritePaths` in a unit override. Atomic renames need directory access. Prefer a dedicated registry directory. Protect the main configuration and hosts file separately when co-located. Deny access to unrelated credentials and private keys. The agent invokes the configured executable for version and isolated export, and systemctl only for the configured unit. Use one console writer and one bridge. Concurrent external writers must honor the same vault lock. Restart the bridge after external path or integration changes.
+
+## Access
+
+The default `closed` mode rejects all web requests on TCP. Connect through an SSH local forward to the separate Unix socket in `viewer`. Match the local browser origin exactly to `PreviewOrigin`. Never proxy the viewer or local administration socket to a public listener. Preview hides private notes and audit actor names, denies mutations and cannot return profiles. It still shows account names and endpoint diagnostics, so restrict SSH access.
+
+For private administration use `Auth` set to `local`, a separate absolute `Admin` socket path and a distinct loopback `AdminOrigin`. For a public installation use HTTPS at the configured `URL`. Forward only the expected Host and overwrite X-Forwarded-Proto with https at the trusted edge. Disable caching and buffering of credential responses. Restrict direct access to the origin and ensure the gateway authenticates every request, including assets and API calls. Keep the TCP listener closed until this is verified.
+
+* In `access` mode supply the exact HTTPS team issuer in `Issuer` and application `Audience`. The console verifies the signed application assertion using the issuer's certificate endpoint, expiry, subject, token type and audience.
+* In `jwt` mode supply `Issuer`, `Audience` and a trusted HTTPS `JWKS` URL. The external gateway must attach an RS256 bearer assertion to each request. The gateway must restrict the audience to administrators. Identity headers alone grant no access.
+
+Test unauthenticated denial, authenticated access, profile response caching and the read-only preview separately. Enable changes only after checking these boundaries and testing the integration on a disposable endpoint.
+
+## Client operations
+
+Choose Devices to search and filter accounts, change display names independently of usernames, suspend access, rotate a password or remove an identity. Names use up to 48 lowercase letters, digits, dots, underscores or hyphens, beginning with a letter or digit and excluding consecutive dots. Unknown creation dates remain unknown. Usernames are real authentication identities. Renaming retains the password and audit history. Reimport the profile on affected devices. Metadata-only edits touch SQLite without restarting the server.
+
+For enabled clients select Connection profile to request the official export. The bridge stages the candidate registry and public certificate chain in a temporary private directory. It checks the generated endpoint, TLS verification, authentication fields and protocol before the console renders a QR code locally. Protect the clipboard and downloaded files. Profile content is excluded from SQLite and audit records.
+
+Credential writes use a revision check, exclusive lock, semantic TOML round trip, upstream exporter validation, durable journal and same-directory atomic replacements. Formatting and comments may change. Suspended credentials remain in the private vault. When no account is enabled, an inaccessible random sentinel keeps the registry nonempty. Changes to live credentials require confirmation and interrupt sessions. After restart the bridge checks systemd and verified TLS. An interrupted write is recovered before the bridge accepts requests. SQLite records an intent before submission and reconciles it with the bridge receipt after a lost response. An unexpected third-party edit during recovery blocks reconciliation. Investigate with the service stopped and retain the transaction files until resolved.
+
+## Releases and updates
+
+Require passing pull request checks on master and restrict tag creation. Use a private package linked to the private repository. A matching semantic version tag at the tip of master runs verification again and publishes the single-platform image, release metadata, bridge and checksums. Verify package visibility and the release before the first deployment. Protect release assets and tags against replacement. Publication authority is a trust boundary because a release includes a privileged bridge.
+
+Install `tools/update.py` and the supplied update service and timer after reviewing them. The instance needs Python 3, GitHub CLI with read access to repository contents, Docker Compose, Buildx and private registry read access. Configure a dedicated read-only deployment identity outside the checkout. Run `systemctl daemon-reload` and initiate `console-update.service` once. Verify the active record, container health, bridge socket and access boundary before enabling the bridge unit at boot and the daily timer. The updater reads the release from the pinned private repository, checks the tag ancestry, asset digests, raw manifest, image config and OCI labels, then waits for health. It journals the switch before replacing the bridge. Recovery restores the preceding verified Manager on failed activation or finishes scoped cleanup after success. No earlier release is needed for bootstrap. Only exact superseded or failed candidate image references are removed. A failed cleanup leaves the journal for a retry. The updater never installs or updates endpoint software.
+
+For diagnostics check the bridge unit, application container health and the local transaction state. Stop the timer before maintenance. Manager shutdown requires only its own container, bridge and timer. Keep the vault and SQLite state together during maintenance.
