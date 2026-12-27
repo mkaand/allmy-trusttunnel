@@ -220,7 +220,9 @@ func (b *broker) serve(w http.ResponseWriter, r *http.Request) {
   json.NewEncoder(w).Encode(m.FailureResponse{Code:code})
  }
 	if r.Method == "GET" && r.URL.Path == "/v1/snapshot" {
-		if b.cached.Refreshed+20 <= time.Now().Unix() {
+		// Keep the cache shorter than the panel's 20-second sampling period.
+		// All successful panel reads are recorded, including cached observations.
+		if b.cached.Refreshed+10 <= time.Now().Unix() {
 			snap, e := b.config.snapshot()
 			if e != nil {
 				fail(m.RegistryUnavailable)

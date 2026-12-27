@@ -106,9 +106,9 @@ func (c *catalog) finish(receipt string) error {
 	return tx.Commit()
 }
 func (c *catalog) refresh(ctx context.Context) (m.Snapshot, error) {
-	s, e := c.inspect(ctx)
-	if e != nil || s.API != m.API {
-		return s, m.Invalid
+	s, e := c.observe(ctx)
+	if e != nil {
+		return s, e
 	}
 	if e = c.finish(s.Receipt); e != nil {
 		return s, e
