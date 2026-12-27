@@ -20,6 +20,7 @@ ProtectControlGroups=yes
 RestrictNamespaces=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes
+# Add the installation-specific registry policy as a separate drop-in (see README).
 ReadWritePaths=/srv/console/bridge /srv/console/vault
 InaccessiblePaths=-/run/credentials -/var/lib/docker -/run/docker.sock -/etc/ssh
 MemoryMax=128M

@@ -283,6 +283,19 @@ func (s store) recover() error {
 	}
 	return syncDir(path)
 }
+// Atomic replacement needs write access to the parent, not just the target.
+func registryWritable(path string) error {
+	for _, p := range []string{filepath.Dir(path), path} {
+		var fs unix.Statfs_t
+		if err := unix.Statfs(p, &fs); err != nil { return m.RegistryWriteFailed }
+		if fs.Flags & unix.ST_RDONLY != 0 { return m.RegistryReadOnly }
+	}
+	if err := unix.Access(filepath.Dir(path), unix.W_OK|unix.X_OK); err != nil {
+		return m.RegistryWriteFailed
+	}
+	return nil
+}
+
 func (s store) commit(q m.Request) error {
  lock, e := os.OpenFile(s.file("lock"), os.O_CREATE|os.O_RDWR, 0600)
  if e != nil {return m.RegistryWriteFailed}
@@ -296,6 +309,7 @@ func (s store) commit(q m.Request) error {
  if e != nil {return m.PublicFailure(e)}
  liveChanged := !slices.Equal(old.Live,next.Live)
  if liveChanged {
+  if err := registryWritable(s.path); err != nil {return err}
   // Validate the affected active client, not an unrelated first registry row.
   // Removing an active client still validates a remaining row (or the sentinel).
   target := q.Slug
@@ -311,6 +325,13 @@ func (s store) commit(q m.Request) error {
  if e=write(s.file("pending"),b);e!=nil{return m.RegistryWriteFailed}
  var failure error
  if e=s.place(old,next);e!=nil {
+  // No activation has occurred. If both files are unchanged, discard the
+  // journal without restarting the endpoint. Ambiguous writes still recover.
+  if current, err := s.load(); err == nil && current.fingerprint() == old.fingerprint() {
+   if err := os.Remove(s.file("pending")); err != nil {return m.RecoveryRequired}
+   if err := syncDir(s.file("pending")); err != nil {return m.RecoveryRequired}
+   return m.RegistryWriteFailed
+  }
   failure=m.RegistryWriteFailed
  } else if liveChanged {
   if e=s.activate();e!=nil {failure=m.ActivationRolledBack}
