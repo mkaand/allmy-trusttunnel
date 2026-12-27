@@ -17,6 +17,18 @@ export function measuredPoints(rows:TrafficPoint[]):RatePoint[] {
     return {at:b.At,down:rate(counter(a,"down"),counter(b,"down"),dt),up:rate(counter(a,"up"),counter(b,"up"),dt)};
   });
 }
+// The history request can finish after a newer collector sample, or before the
+// snapshot has been recorded. Merge by timestamp and use the newest real row
+// for the chart and totals together; never replace missing live telemetry with
+// historical measurements when the current scope is unavailable.
+export function reconcileTraffic(history:TrafficPoint[],current:Counters|undefined,sampled?:number,epoch?:string) {
+  const rows=history.filter(p=>p.At!==sampled||!sampled);
+  if(sampled&&epoch)rows.push({...current,At:sampled,Epoch:epoch});
+  rows.sort((a,b)=>a.At-b.At);
+  const series=rows.slice(-720);
+  const valid=!!sampled&&!!epoch&&(current?.Received!=null||current?.Sent!=null||current?.Connections!=null);
+  return {series,live:valid?series.at(-1):undefined};
+}
 export function speed(n?:number|null) {
   if(n==null) return "N/A";
   if(n>=1e9) return (n/1e9).toFixed(2)+" Gbps";

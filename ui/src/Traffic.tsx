@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import type {PointerEvent,KeyboardEvent} from "react";
-import {bytes,counter,measuredPoints,niceMax,speed} from "./trafficMath";
+import {bytes,counter,measuredPoints,niceMax,reconcileTraffic,speed} from "./trafficMath";
 import type {Counters,TrafficPoint,RatePoint,Direction} from "./trafficMath";
 
 type Stats = Counters & {Users?:Record<string,Counters>; Sampled?:number; Epoch?:string; Status?:string; ClientStatus?:string};
@@ -104,23 +104,22 @@ function Trend({points,zone}:{points:RatePoint[];zone:string}) {
 export function Traffic({snapshot}:{snapshot:Snapshot}) {
   const [client,select]=useState("");
   const selected=snapshot.Clients.some(c=>c.Slug===client)?client:"";
-  const current=selected?snapshot.Stats.Users?.[selected]:snapshot.Stats;
+  const observed=selected?snapshot.Stats.Users?.[selected]:snapshot.Stats;
   const [history,setHistory]=useState<{scope:string;rows:TrafficPoint[]}>({scope:"",rows:[]});
   useEffect(()=>{
     const controller=new AbortController();
     fetch("/api/traffic?client="+encodeURIComponent(selected),{signal:controller.signal})
       .then(r=>{if(!r.ok)throw Error("history");return r.json();})
       .then(rows=>{if(!controller.signal.aborted)setHistory({scope:selected,rows});})
-      .catch(()=>{if(!controller.signal.aborted)setHistory({scope:selected,rows:[]});});
+      .catch(()=>{if(!controller.signal.aborted)setHistory(h=>h.scope===selected?h:{scope:selected,rows:[]});});
     return ()=>controller.abort();
   },[selected,snapshot.Stats.Sampled,snapshot.Stats.Epoch,snapshot.Refreshed]);
-  const series=history.scope===selected?[...history.rows]:[];
-  const sampled=snapshot.Stats.Sampled;
-  if(sampled&&(!series.length||series.at(-1)!.At<sampled))series.push({...current,At:sampled,Epoch:snapshot.Stats.Epoch??""});
+  const {series,live}=reconcileTraffic(history.scope===selected?history.rows:[],observed,snapshot.Stats.Sampled,snapshot.Stats.Epoch);
+  const current=live??observed;
   const points=measuredPoints(series);
   const last=points.at(-1);
   const available=current?.Received!=null||current?.Sent!=null||current?.Connections!=null;
-  const fresh=available&&last&&last.at===sampled&&!!snapshot.Stats.Epoch;
+  const fresh=available&&live&&last&&last.at===live.At&&!!live.Epoch;
   return <section className="card traffic-card"><h3>Live traffic &amp; sessions</h3>
     <label className="traffic-picker">Traffic scope<select value={selected} onChange={e=>select(e.target.value)}><option value="">All clients</option>{snapshot.Clients.map(c=><option key={c.Slug} value={c.Slug}>{c.Label} ({c.Slug})</option>)}</select></label>
     <div className="traffic-totals">

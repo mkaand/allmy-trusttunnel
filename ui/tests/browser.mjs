@@ -10,7 +10,7 @@ test("responsive dashboard and client editor", async () => {
     p.setDefaultTimeout(7500);
     const errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
-    let body, failure, submissions=0;
+    let body, failure, submissions=0, newerHistory=false;
     const client = {
       Type: "Tablet",
       Slug: "example-device",
@@ -42,7 +42,12 @@ test("responsive dashboard and client editor", async () => {
       const url = new URL(r.request().url());
       if (url.hostname !== "manager.example.com") return r.abort();
       if (url.pathname === "/api/overview") return r.fulfill({ json: snap });
-      if (url.pathname === "/api/traffic") return r.fulfill({ json: [{At:100,Epoch:"test-epoch",Connections:1,Received:0,Sent:0},{At:120,Epoch:"test-epoch",Connections:1,Received:url.searchParams.get("client")?5000:9000,Sent:url.searchParams.get("client")?1000:3000}] });
+      if (url.pathname === "/api/traffic") {
+        const perClient=!!url.searchParams.get("client");
+        const rows=[{At:100,Epoch:"test-epoch",Connections:1,Received:0,Sent:0},{At:120,Epoch:"test-epoch",Connections:1,Received:perClient?5000:9000,Sent:perClient?1000:3000}];
+        if(newerHistory)rows.push({At:140,Epoch:"test-epoch",Connections:2,Received:perClient?7500:14000,Sent:perClient?1000:3000});
+        return r.fulfill({json:rows});
+      }
       if (url.pathname === "/api/trail")
         return r.fulfill({
           json: [
@@ -102,6 +107,20 @@ test("responsive dashboard and client editor", async () => {
     assert.ok(await p.getByText("0.4 Kbps · 1.0 KB").isVisible());
     await p.getByLabel("Traffic scope").selectOption("");
     await p.getByText("3.6 Kbps · 9.0 KB").waitFor();
+    // Collector advanced while the overview was in flight. The cards and chart
+    // must use the same newer observation (including real zero upload).
+    newerHistory=true;
+    await p.reload();
+    await p.getByText("2.0 Kbps · 14.0 KB").waitFor();
+    assert.ok(await p.getByText("0.0 Kbps · 3.0 KB").isVisible());
+    await p.getByRole("img",{name:"Recent measured download and upload bitrate"}).focus();
+    await p.getByRole("img",{name:"Recent measured download and upload bitrate"}).press("End");
+    assert.ok((await p.getByRole("tooltip").innerText()).includes("2.0 Kbps"));
+    assert.ok((await p.getByRole("tooltip").innerText()).includes("0.0 Kbps"));
+    await p.getByLabel("Traffic scope").selectOption("example-device");
+    await p.getByText("1.0 Kbps · 7.5 KB").waitFor();
+    assert.ok(await p.getByText("0.0 Kbps · 1.0 KB").isVisible());
+    newerHistory=false;
     const originalStats=snap.Stats;
     snap.Stats={Status:"http1_required"};
     await p.reload();
