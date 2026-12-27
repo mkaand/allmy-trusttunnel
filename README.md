@@ -11,6 +11,7 @@
   <a href="https://github.com/mkaand/allmy-trusttunnel/pkgs/container/allmy-trusttunnel"><img src="https://img.shields.io/badge/GHCR-container-blue" alt="GHCR"></a>
   <img src="https://img.shields.io/badge/Docker-Compose-2496ed" alt="Docker Compose">
   <img src="https://img.shields.io/badge/Linux-amd64-FCC624" alt="Linux amd64">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
 # AllMy TrustTunnel Manager
@@ -143,6 +144,8 @@ For existing installations, stop the Manager updater timer during this separatel
 
 ## License
 
-No open-source license is declared in this repository. Public visibility alone does not grant a license. Do not infer a license from the upstream endpoint.
+AllMy TrustTunnel Manager's original source code and associated documentation are available under the [MIT License](LICENSE).
+
+The independently distributed TrustTunnel endpoint is licensed under the [Apache License 2.0](https://github.com/TrustTunnel/TrustTunnel/blob/v1.3.1/LICENSE). Third-party dependencies, libraries, and base-image components retain their own licenses and notices; the Manager's MIT license does not replace or relicense them.
 
 For diagnostics check the bridge unit, application container health and the local transaction state. Stop the timer before maintenance. Manager shutdown requires only its own container, bridge and timer. Keep the vault and SQLite state together during maintenance.
