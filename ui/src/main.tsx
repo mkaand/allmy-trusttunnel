@@ -121,6 +121,7 @@ const failureMessages:Record<string,string> = {
  confirmation_required:"Confirm the change before submitting.",
  registry_unavailable:"The Host Bridge could not read the registry. Check the integration.",
  registry_busy:"Another registry transaction is in progress. Refresh the list before retrying.",
+ registry_read_only:"Native registry is read-only in the Host Bridge sandbox. Ask the host administrator to apply the registry access policy, then refresh.",
  registry_write_failed:"Registry or journal write failed. Check Host Bridge directory permissions and storage; refresh before retrying.",
  export_rejected:"Endpoint profile validation failed before the live registry was changed. Check the endpoint configuration, certificate and exporter.",
  activation_rolled_back:"VPN activation failed. The bridge restored the previous registry and verified recovery. Refresh the list before retrying.",

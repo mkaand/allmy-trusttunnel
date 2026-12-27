@@ -365,6 +365,13 @@ func start() error {
 	return e
 }
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--registry-access" {
+		if err := renderRegistryAccess(os.Args[2]); err != nil {
+			log.Print("Cannot render registry access policy; check trusted installation/configuration paths.")
+			os.Exit(1)
+		}
+		return
+	}
 	if e := start(); e != nil {
 		log.Print("Bridge startup or recovery failed. Check root-owned paths, endpoint settings, registry format and pending transaction.")
 		os.Exit(1)

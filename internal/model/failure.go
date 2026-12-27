@@ -18,6 +18,7 @@ const (
  ConfirmationRequired Failure = "confirmation_required"
  RegistryUnavailable Failure = "registry_unavailable"
  RegistryBusy Failure = "registry_busy"
+ RegistryReadOnly Failure = "registry_read_only"
  RegistryWriteFailed Failure = "registry_write_failed"
  ExportRejected Failure = "export_rejected"
  ActivationRolledBack Failure = "activation_rolled_back"
@@ -31,7 +32,7 @@ func PublicFailure(err error) Failure {
  var code Failure
  if errors.As(err, &code) {
   switch code {
-  case InvalidInput, InvalidUsername, DuplicateUsername, MissingClient, ClientLimit, StaleRegistry, UnsupportedEndpoint, ConfirmationRequired, RegistryUnavailable, RegistryBusy, RegistryWriteFailed, ExportRejected, ActivationRolledBack, RecoveryRequired, ChangeUnconfirmed, ProfileUnavailable, InvalidClientState:
+  case InvalidInput, InvalidUsername, DuplicateUsername, MissingClient, ClientLimit, StaleRegistry, UnsupportedEndpoint, ConfirmationRequired, RegistryUnavailable, RegistryBusy, RegistryReadOnly, RegistryWriteFailed, ExportRejected, ActivationRolledBack, RecoveryRequired, ChangeUnconfirmed, ProfileUnavailable, InvalidClientState:
    return code
   }
  }
