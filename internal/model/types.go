@@ -8,7 +8,7 @@ import (
 )
 
 const API = "1"
-const Release = "v0.1.5"
+const Release = "v0.1.6"
 
 var Invalid = errors.New("invalid or stale request")
 var key = regexp.MustCompile("^[a-z0-9][a-z0-9_.-]{0,47}$")

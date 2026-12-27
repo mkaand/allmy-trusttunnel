@@ -69,10 +69,17 @@ def pinned(meta, repo):
     version(meta["version"])
 
 
-def release(repo, repo_id):
+def check_repository(info, repo, repo_id, allow_public=False):
+    require(type(allow_public) is bool)
+    require(type(repo_id) is int and type(info["id"]) is int and info["id"] == repo_id
+            and info["full_name"] == repo)
+    require(info["private"] is True or (allow_public and info["private"] is False))
+
+
+def release(repo, repo_id, allow_public=False):
     root = "repos/" + repo
     info = json.loads(run("gh", "api", root))
-    require(info["private"] and info["id"] == repo_id and info["full_name"] == repo)
+    check_repository(info, repo, repo_id, allow_public)
     rel = json.loads(run("gh", "api", root + "/releases/latest"))
     require(not rel["draft"] and not rel["prerelease"])
     version(rel["tag_name"])
@@ -177,7 +184,7 @@ def main():
         require(sha(binary.read_bytes()) == old["bridge"])
     else:
         require(not binary.exists())
-    new, asset = release(repo, cfg["RepositoryID"])
+    new, asset = release(repo, cfg["RepositoryID"], cfg.get("AllowPublic", False))
     if old == new:
         return
     if old:

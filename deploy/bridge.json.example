@@ -2,7 +2,7 @@
  "Install": "/srv/endpoint", "Executable":"bin/trusttunnel_endpoint",
  "Main":"config/server.toml","Hosts":"config/hosts.toml","Registry":"",
  "Unit":"example-endpoint.service","Address":"192.0.2.10","Port":443,
- "Protocol":"http2","Hostname":"vpn.example.com","Profile":"Example","Resolvers":[],
+ "Protocol":"http2","Hostname":"vpn.example.com","Resolvers":[],
  "Socket":"/srv/console/bridge/agent.sock","State":"/srv/console/vault",
  "Peer":65532
 }

@@ -15,9 +15,44 @@
 
 # AllMy TrustTunnel Manager
 
-No open-source license is declared in this repository. Do not infer a license from the upstream endpoint.
-
 An independent console for operators of an existing TrustTunnel endpoint. The web application manages client identities and annotations. Operators retain responsibility for the VPN installation, network policy, certificates, DNS, access gateway and server upgrades. This project has no affiliation with the TrustTunnel maintainers.
+
+## Features
+
+- Manage existing endpoint clients: create, edit, suspend, enable, rotate passwords and delete.
+- Export verified TOML profiles or scan a locally rendered QR code. New exports use the fixed server display name **AllMy TrustTunnel**, independently of the client username or device label.
+- Monitor real aggregate and optional per-client traffic, with interactive history, hover/touch details and responsive light/dark layouts.
+- Keep endpoint installation, network policy and authentication gateway under operator control.
+- Deploy verified Manager releases by immutable image digest with recovery and single-image retention.
+
+## Screenshots
+
+The following screenshots show the v0.1.5 interface; instance identifiers and connection QR content have been redacted.
+
+### Overview
+
+| Dark theme | Light theme |
+| --- | --- |
+| ![Overview, dark theme](docs/screenshots/overview-dark.png) | ![Overview, light theme](docs/screenshots/overview-light.png) |
+
+### Devices and settings
+
+| Devices | Settings |
+| --- | --- |
+| ![Device management](docs/screenshots/devices.png) | ![Integration and access settings](docs/screenshots/settings.png) |
+
+### Connection profiles
+
+| Profile dialog | QR code dialog (redacted) |
+| --- | --- |
+| ![Connection profile](docs/screenshots/connection-profile.png) | ![Redacted QR code](docs/screenshots/connection-qr.png) |
+
+### Mobile layout
+
+<p>
+  <img src="docs/screenshots/mobile-overview.png" alt="Mobile overview" width="280">
+  <img src="docs/screenshots/mobile-traffic.png" alt="Mobile traffic chart and tooltip" width="280">
+</p>
 
 ## Compatibility
 
@@ -54,7 +89,7 @@ Keep the entire instance outside the source tree. The paths in `deploy` are exam
 | `bridge` | Root 0750, dedicated application group. The broker owns the socket and validates Linux peer credentials. |
 | `viewer` and `data` | Dedicated application UID and GID, mode 0700. Contains the SSH socket and SQLite WAL database respectively. |
 | `compose.yaml` and `.env` | Install the Compose template and supply `PANEL_UID` and `LOCAL_PORT`. Match the numeric UID and GID to `Peer`, accounting for namespace remapping. The updater supplies `PANEL_IMAGE`. |
-| `updater.json` | Root 0600. Set `Repository` to the exact repository name including owner and `RepositoryID` to its numeric ID. |
+| `updater.json` | Root 0600. Set `Repository` to the exact repository name including owner and `RepositoryID` to its numeric ID. Optional boolean `AllowPublic` defaults to false. |
 
 Install the bridge unit under its supplied name and adjust the example paths. Keep the systemd sandbox. For authorized writes add only the parent of the registry to `ReadWritePaths` in a unit override. Atomic renames need directory access. Prefer a dedicated registry directory. Protect the main configuration and hosts file separately when co-located.
 
@@ -82,7 +117,7 @@ Test unauthenticated denial at the gateway, authenticated access, profile respon
 
 Choose Devices to search and filter accounts, change display names independently of usernames, suspend access, rotate a password (secure random by default, or a supplied password of 12–256 bytes) or remove an identity. Operator-supplied passwords are never written into the panel SQLite intent or audit, only the protected host credential transaction. Names use up to 48 lowercase letters, digits, dots, underscores or hyphens, beginning with a letter or digit and excluding consecutive dots. Unknown creation dates remain unknown. Usernames are real authentication identities. Renaming retains the password and audit history. Reimport the profile on affected devices. Metadata-only edits touch SQLite without restarting the server.
 
-For enabled clients select Connection profile to request the official export. The bridge stages the candidate registry and public certificate chain in a temporary private directory. It checks the generated endpoint, TLS verification, authentication fields and protocol before the console renders a QR code locally. Protect the clipboard and downloaded files. Profile content is excluded from SQLite and audit records.
+For enabled clients select Connection profile to request the official export. The bridge stages the candidate registry and public certificate chain in a temporary private directory. It checks the generated endpoint, TLS verification, authentication fields and protocol before the console renders a QR code locally. The fixed display name is not the TLS hostname or authentication username. Legacy bridge JSON `Profile` values are accepted but ignored; previously imported profiles are not changed. Protect the clipboard and downloaded files. Profile content is excluded from SQLite and audit records.
 
 Credential writes use a revision check, exclusive lock, semantic TOML round trip, upstream exporter validation, durable journal and same-directory atomic replacements. Formatting and comments may change. Suspended credentials remain in the private vault. When no account is enabled, an inaccessible random sentinel keeps the registry nonempty. Changes to live credentials require confirmation and interrupt sessions. After restart the bridge checks systemd and verified TLS. An interrupted write is recovered before the bridge accepts requests. Creation generates a random password; metadata editing does not change credentials. Use Rotate password for a new password, or export a verified connection profile for the current credentials. For live create, rename, enable and rotation, preflight checks the affected active client's export, rather than an unrelated first row. Removing a live account checks a remaining account or the closed-registry sentinel. Mutation failures return fixed codes (validation, duplicate username, stale registry, storage, export validation, activation rollback or unresolved recovery) without raw paths, command output or credentials. If the result is uncertain, refresh the registry and inspect the bridge before retrying; never retry a pending recovery blindly. SQLite records an intent before submission and reconciles it with the bridge receipt after a lost response. An unexpected third-party edit during recovery blocks reconciliation. Investigate with the service stopped and retain the transaction files until resolved.
 
@@ -96,8 +131,18 @@ TrustTunnel v1.3.1 documents aggregate counters and per-user attribution in [MET
 
 Maintain only master as a persistent branch. Development uses temporary branches and pull requests. Enable GitHub automatic deletion of merged head branches; remove obsolete branches only after confirming all their work is represented in master. Keep release tags and unmerged work.
 
-Require passing pull request checks on master and restrict tag creation. Use a private package linked to the private repository. A matching semantic version tag at the tip of master runs verification again and publishes the single-platform image, release metadata, bridge and checksums. Verify package visibility and the release before the first deployment. Protect release assets and tags against replacement. Publication authority is a trust boundary because a release includes a privileged bridge.
+Require passing pull request checks on master and restrict tag creation. Use a package linked to the repository; review its visibility and access independently of repository visibility. A matching semantic version tag at the tip of master runs verification again and publishes the single-platform image, release metadata, bridge and checksums. Verify package visibility and the release before the first deployment. Protect release assets and tags against replacement. Publication authority is a trust boundary because a release includes a privileged bridge.
 
-Install `tools/update.py` and the supplied update service and timer after reviewing them. The instance needs Python 3, GitHub CLI with read access to repository contents, Docker Compose, Buildx and private registry read access. Configure a dedicated read-only deployment identity outside the checkout. Run `systemctl daemon-reload` and initiate `console-update.service` once. Verify the active record, container health, bridge socket and access boundary before enabling the bridge unit at boot and the daily timer. The updater reads the release from the pinned private repository, checks the tag ancestry, asset digests, raw manifest, image config and OCI labels, then waits for health. It journals the switch before replacing the bridge. Recovery restores the preceding verified Manager on failed activation or finishes scoped cleanup after success. No earlier release is needed for bootstrap. Only exact superseded or failed candidate image references are removed. A failed cleanup leaves the journal for a retry. The updater never installs or updates endpoint software.
+Install `tools/update.py` and the supplied update service and timer after reviewing them. The instance needs Python 3, GitHub CLI with read access to repository contents, Docker Compose, Buildx and registry read access (authenticated for private packages). Configure a dedicated read-only deployment identity outside the checkout. Run `systemctl daemon-reload` and initiate `console-update.service` once. Verify the active record, container health, bridge socket and access boundary before enabling the bridge unit at boot and the daily timer. The updater reads the release from the pinned repository (private by default; public only with explicit opt-in), checks the tag ancestry, asset digests, raw manifest, image config and OCI labels, then waits for health. It journals the switch before replacing the bridge. Recovery restores the preceding verified Manager on failed activation or finishes scoped cleanup after success. No earlier release is needed for bootstrap. Only exact superseded or failed candidate image references are removed. A failed cleanup leaves the journal for a retry. The updater never installs or updates endpoint software.
+
+### Public-repository migration
+
+Changing repository visibility does not automatically update installed updater scripts or package access. Before changing visibility, review all historical commits, pull requests and comments, Actions logs and artifacts, release assets, and GHCR image metadata and layers for private data. Review license and tag/branch protection separately. Public repository visibility and public package visibility are distinct decisions.
+
+For existing installations, stop the Manager updater timer during this separately authorized maintenance, confirm there is no pending transaction, back up the updater script/config, install the reviewed v0.1.6 updater and explicitly set `AllowPublic` to true only if a public repository is intended. Keep the exact existing repository name and numeric ID pinned. Keep the deployment credentials outside the checkout and retain read access to the package (if private). Validate the release/tag and immutable image access and updater health before re-enabling the timer. The new release workflow supports either visibility; neither it nor the updater changes repository or package visibility. All digest, revision, architecture, release asset and retention checks remain in force. An old updater deliberately rejects a public repository. Do not change native endpoint settings for this migration.
+
+## License
+
+No open-source license is declared in this repository. Public visibility alone does not grant a license. Do not infer a license from the upstream endpoint.
 
 For diagnostics check the bridge unit, application container health and the local transaction state. Stop the timer before maintenance. Manager shutdown requires only its own container, bridge and timer. Keep the vault and SQLite state together during maintenance.

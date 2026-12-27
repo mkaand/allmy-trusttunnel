@@ -121,6 +121,7 @@ func TestExportIntegration(t *testing.T) {
 		t.Fatal("discovery")
 	}
 	c.State = t.TempDir()
+	c.Profile = "Legacy custom name must not be exported"
 	p := sample(t)
 	out, e := c.generate(p, "example-device")
 	if e != nil {
