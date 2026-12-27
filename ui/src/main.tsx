@@ -51,6 +51,7 @@ type Snapshot = {
   Server: string;
   State: string;
   Transport: string;
+  Protocols?: string[];
   Address: string;
   Hostname: string;
   Expires: string;
@@ -65,6 +66,8 @@ type Snapshot = {
     Users?: Record<string, {Connections: number | null; Received: number | null; Sent: number | null}>;
     Sampled?: number;
     Epoch?: string;
+    Status?: string;
+    ClientStatus?: string;
   };
   ReadOnly: boolean;
   Refreshed: number;
@@ -107,6 +110,25 @@ const date = (n: number, zone: string) =>
         timeStyle: "short",
       })
     : "Unknown";
+const failureMessages:Record<string,string> = {
+ invalid_input:"Check the submitted fields and password requirements.",
+ invalid_username:"Use 1–48 lowercase letters, digits, hyphens, dots or underscores. Start with a letter or digit; consecutive dots are not allowed.",
+ duplicate_username:"This username already exists (including disabled clients). Choose a different username.",
+ missing_client:"This client is no longer in the registry. Close the dialog and refresh the list.",
+ client_limit:"The registry has reached its supported size limit.",
+ stale_registry:"The registry changed. Close the dialog and refresh the list before trying again.",
+ unsupported_endpoint:"This endpoint version is not supported for client changes.",
+ confirmation_required:"Confirm the change before submitting.",
+ registry_unavailable:"The Host Bridge could not read the registry. Check the integration.",
+ registry_busy:"Another registry transaction is in progress. Refresh the list before retrying.",
+ registry_write_failed:"Registry or journal write failed. Check Host Bridge directory permissions and storage; refresh before retrying.",
+ export_rejected:"Endpoint profile validation failed before the live registry was changed. Check the endpoint configuration, certificate and exporter.",
+ activation_rolled_back:"VPN activation failed. The bridge restored the previous registry and verified recovery. Refresh the list before retrying.",
+ recovery_required:"Registry transaction recovery could not be verified. Do not retry until the Host Bridge has been inspected.",
+ change_unconfirmed:"The result of the change could not be confirmed. Refresh the registry before retrying.",
+ profile_unavailable:"The endpoint could not generate a verified connection profile.",
+ invalid_client_state:"The client is not in the required enabled or disabled state. Refresh the list.",
+};
 async function api(path: string, body?: object, token?: string) {
   const res = await fetch(
     "/api/" + path,
@@ -121,6 +143,11 @@ async function api(path: string, body?: object, token?: string) {
         }
       : {},
   );
+  if (res.status===409 && path==="clients") {
+    const payload=await res.json().catch(()=>null);
+    const code=payload?.code;
+    throw Error(typeof code==="string" && Object.hasOwn(failureMessages,code)?failureMessages[code]:failureMessages.change_unconfirmed);
+  }
   if (!res.ok)
     throw Error(
       res.status === 403
@@ -225,6 +252,10 @@ function ActivityList({
     </>
   );
 }
+function listenerProtocols(s: Snapshot) {
+  const names:Record<string,string>={http1:"HTTP/1.1 over TLS",http2:"HTTP/2 over TLS",http3:"HTTP/3 over QUIC"};
+  return s.Protocols?.length?s.Protocols.map(p=>names[p]??p).join(" · "):"Listener configuration unavailable";
+}
 function Summary({ s, go }: { s: Snapshot; go: (page: string) => void }) {
   const n = s.Clients.length,
     en = s.Clients.filter((d) => d.Enabled).length;
@@ -248,7 +279,7 @@ function Summary({ s, go }: { s: Snapshot; go: (page: string) => void }) {
           <h2>{healthy ? "Server online" : "Check server"}</h2>
           <p>
             {s.Hostname} <span>·</span>{" "}
-            {s.Transport === "http2" ? "HTTP/2 over TLS" : s.Transport}
+            {listenerProtocols(s)} <small>(configured)</small>
           </p>
           <div className="mini">
             <Server size={15} /> TrustTunnel {s.Server}
@@ -280,7 +311,7 @@ function Summary({ s, go }: { s: Snapshot; go: (page: string) => void }) {
           },
         )}
       </div>
-      <div className="grid">
+      <div className="overview-stack">
         <Traffic snapshot={s} />
         <section className="card">
           <h3>
@@ -336,6 +367,14 @@ function Dialog({
     (client.Enabled && (renaming || (!editing && op !== "profile")));
   const confirm = touches || renaming || op === "delete" || op === "rotate";
   async function submit() {
+    if(editing){
+      if(!/^[a-z0-9][a-z0-9_.-]{0,47}$/.test(v.Slug)||v.Slug.includes("..")){
+        error(failureMessages.invalid_username);return;
+      }
+      if(s.Clients.some(c=>c.Slug===v.Slug&&(op==="create"||c.Slug!==client.Slug))){
+        error(failureMessages.duplicate_username);return;
+      }
+    }
     wait(true);
     error("");
     try {
@@ -417,7 +456,7 @@ function Dialog({
             </label>
             <small>
               Use lowercase letters, digits, hyphens, dots or underscores. Start
-              with a letter or digit.
+              with a letter or digit. Consecutive dots are not allowed.
             </small>
             <label>
               Device type
@@ -660,7 +699,8 @@ function Settings({ s, refresh }: { s: Snapshot; refresh: () => void }) {
             ? date(Date.parse(s.Expires) / 1000, s.Zone)
             : "Unverified"}
         </Line>
-        <Line name="Transport">{s.Transport}</Line>
+        <Line name="Configured listeners">{listenerProtocols(s)}</Line>
+        <Line name="Profile transport">{s.Transport}</Line>
         <Line name="Server">{s.State}</Line>
       </section>
       <section className="card">

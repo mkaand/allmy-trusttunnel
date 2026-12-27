@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+ "encoding/json"
+ "net/http"
+ "net"
+ "os"
 	"crypto/rand"
 	"errors"
 	m "example.com/tunnelconsole/internal/model"
@@ -147,4 +151,71 @@ func TestPasswordIntentRedaction(t *testing.T) {
  }
  op:=change{Action:"rotate",Slug:"example-device",Password:secret,Revision:"one",Confirm:true}
  if _,e:=p.update(context.Background(),op,"operator");e!=nil{t.Fatal(e)}
+}
+
+func TestClientValidationAndSafeFailures(t *testing.T) {
+ p:=fixture(t)
+ p.Auth="proxy"
+ calls:=0
+ p.call=func(context.Context,m.Request)(m.Profile,error){calls++;return m.Profile{},m.ExportRejected}
+ base:=change{Action:"create",Slug:"new-device",Label:"New Device",Type:"Tablet",Revision:"one",Confirm:true}
+ send:=func(op change)(int,m.Failure,string){
+  t.Helper()
+  data,_:=json.Marshal(op)
+  r:=httptest.NewRequest("POST",p.URL+"/api/clients",strings.NewReader(string(data)))
+  r.Header.Set("Origin",p.URL);r.Header.Set("X-Forwarded-Proto","https")
+  r.Header.Set("Content-Type","application/json");r.Header.Set("X-Console-Nonce",p.token)
+  w:=httptest.NewRecorder();p.route("public").ServeHTTP(w,r)
+  var result m.FailureResponse
+  _=json.Unmarshal(w.Body.Bytes(),&result)
+  return w.Code,result.Code,w.Body.String()
+ }
+ for _,tc:=range []struct{mutate func(*change);want m.Failure}{
+  {func(q *change){q.Slug="bad..name"},m.InvalidUsername},
+  {func(q *change){q.Slug="example-device"},m.DuplicateUsername},
+  {func(q *change){q.Revision="old"},m.StaleRegistry},
+  {func(q *change){q.Confirm=false},m.ConfirmationRequired},
+  {func(q *change){q.Action="edit";q.Slug="missing";q.NewSlug="fresh"},m.MissingClient},
+  {func(q *change){q.Action="edit";q.Slug="example-device";q.NewSlug="bad..name"},m.InvalidUsername},
+  {func(q *change){q.Action="enable";q.Slug="example-device"},m.InvalidClientState},
+ }{
+  op:=base;tc.mutate(&op)
+  code,reason,_:=send(op)
+  if code!=409||reason!=tc.want{t.Fatal("validation",code,reason,tc.want)}
+ }
+ if calls!=0{t.Fatal("invalid request reached bridge")}
+ code,reason,_:=send(base)
+ if code!=409||reason!=m.ExportRejected||calls!=1{t.Fatal("bridge reason lost")}
+ p.call=func(context.Context,m.Request)(m.Profile,error){return m.Profile{},errors.New("private backend failure")}
+ code,reason,body:=send(base)
+ if code!=409||reason!=m.ChangeUnconfirmed||strings.Contains(body,"private backend"){t.Fatal("unsafe error response")}
+ // Metadata-only edit does not contact the native bridge mutation API.
+ p.call=func(context.Context,m.Request)(m.Profile,error){t.Fatal("metadata edit reached bridge");return m.Profile{},nil}
+ edit:=change{Action:"edit",Slug:"example-device",NewSlug:"example-device",Label:"Renamed display",Type:"Phone",Notes:"example",Revision:"one"}
+ if code,_,_:=send(edit);code!=200{t.Fatal("metadata edit failed")}
+}
+
+func TestBridgeFailureAllowlist(t *testing.T){
+ dir:=t.TempDir()
+ socket:=filepath.Join(dir,"bridge")
+ listener,err:=net.Listen("unix",socket)
+ if err!=nil{t.Fatal(err)}
+ defer listener.Close()
+ srv:=http.Server{Handler:http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  w.WriteHeader(409)
+  var q m.Request
+  _=json.NewDecoder(r.Body).Decode(&q)
+  if q.Slug=="known"{w.Write([]byte(`{"code":"export_rejected"}`));return}
+  w.Write([]byte(`{"code":"private details"}`))
+ })}
+ defer srv.Close()
+ go srv.Serve(listener)
+ c,err:=newCatalog(filepath.Join(dir,"test.db"),socket)
+ if err!=nil{t.Fatal(err)}
+ defer c.db.Close()
+ for _,tc:=range []struct{slug string;want m.Failure}{{"known",m.ExportRejected},{"unknown",m.ChangeUnconfirmed}}{
+  _,err:=c.call(context.Background(),m.Request{Slug:tc.slug})
+  if err!=tc.want{t.Fatal("unexpected code",err)}
+ }
+ _=os.Remove(socket)
 }

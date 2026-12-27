@@ -10,7 +10,7 @@ test("responsive dashboard and client editor", async () => {
     p.setDefaultTimeout(7500);
     const errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
-    let body;
+    let body, failure, submissions=0;
     const client = {
       Type: "Tablet",
       Slug: "example-device",
@@ -31,7 +31,8 @@ test("responsive dashboard and client editor", async () => {
       Hostname: "vpn.example.com",
       Address: "192.0.2.10",
       Transport: "http2",
-      Stats: {Connections:1,Received:3000,Sent:9000,Sampled:120,Epoch:"test-epoch",Users:{"example-device":{Connections:1,Received:1000,Sent:5000}}},
+      Protocols:["http1","http2"],
+      Stats: {Connections:1,Received:9000,Sent:3000,Sampled:120,Epoch:"test-epoch",Users:{"example-device":{Connections:1,Received:5000,Sent:1000}}},
       Clients: [client],
       Access: "local",
       Retention: 90,
@@ -41,7 +42,7 @@ test("responsive dashboard and client editor", async () => {
       const url = new URL(r.request().url());
       if (url.hostname !== "manager.example.com") return r.abort();
       if (url.pathname === "/api/overview") return r.fulfill({ json: snap });
-      if (url.pathname === "/api/traffic") return r.fulfill({ json: [{At:100,Epoch:"test-epoch",Connections:1,Received:0,Sent:0},{At:120,Epoch:"test-epoch",Connections:1,Received:3000,Sent:9000}] });
+      if (url.pathname === "/api/traffic") return r.fulfill({ json: [{At:100,Epoch:"test-epoch",Connections:1,Received:0,Sent:0},{At:120,Epoch:"test-epoch",Connections:1,Received:url.searchParams.get("client")?5000:9000,Sent:url.searchParams.get("client")?1000:3000}] });
       if (url.pathname === "/api/trail")
         return r.fulfill({
           json: [
@@ -56,6 +57,8 @@ test("responsive dashboard and client editor", async () => {
         });
       if (url.pathname === "/api/clients") {
         body = r.request().postDataJSON();
+        submissions++;
+        if(failure)return r.fulfill({status:409,json:{code:failure}});
         return r.fulfill({ json: {} });
       }
       const name = url.pathname === "/" ? "/index.html" : url.pathname;
@@ -67,6 +70,45 @@ test("responsive dashboard and client editor", async () => {
     await p.getByText("Server online").waitFor();
     await p.getByRole("img",{name:"Recent measured download and upload bitrate"}).waitFor();
     assert.ok(await p.getByText("3.6 Kbps · 9.0 KB").isVisible());
+    assert.ok(await p.getByText("1.2 Kbps · 3.0 KB").isVisible());
+    assert.ok(await p.getByText("HTTP/1.1 over TLS · HTTP/2 over TLS", {exact:false}).isVisible());
+    const chart=p.getByRole("img",{name:"Recent measured download and upload bitrate"});
+    const traffic=p.locator(".traffic-card");
+    const activity=p.getByRole("heading",{name:"Recent activity"});
+    const tb=await traffic.boundingBox(), ab=await activity.boundingBox();
+    assert.ok(tb.y+tb.height<ab.y);
+    const cb=await chart.boundingBox();
+    await chart.hover({position:{x:cb.width-14,y:80}});
+    const tooltip=p.getByRole("tooltip");
+    await tooltip.waitFor();
+    assert.ok((await tooltip.innerText()).includes("3.6 Kbps"));
+    assert.ok((await tooltip.innerText()).includes("1.2 Kbps"));
+    assert.ok((await tooltip.innerText()).includes("UTC"));
+    assert.ok(await p.getByTestId("traffic-crosshair").isVisible());
+    await p.getByRole("button",{name:"Download",exact:true}).click();
+    assert.equal(await p.getByRole("button",{name:"Download",exact:true}).getAttribute("aria-pressed"),"false");
+    await p.getByRole("button",{name:"Download",exact:true}).click();
+    await chart.focus();
+    await chart.press("Home");
+    assert.ok((await tooltip.innerText()).includes("N/A"));
+    await chart.press("End");
+    assert.ok((await tooltip.innerText()).includes("3.6 Kbps"));
+    await p.setViewportSize({width:390,height:900});
+    const mobile=await chart.boundingBox();
+    await chart.dispatchEvent("pointerdown",{pointerType:"touch",clientX:mobile.x+mobile.width-14,clientY:mobile.y+80});
+    assert.ok((await tooltip.innerText()).includes("3.6 Kbps"));
+    await p.getByLabel("Traffic scope").selectOption("example-device");
+    await p.getByText("2.0 Kbps · 5.0 KB").waitFor();
+    assert.ok(await p.getByText("0.4 Kbps · 1.0 KB").isVisible());
+    await p.getByLabel("Traffic scope").selectOption("");
+    await p.getByText("3.6 Kbps · 9.0 KB").waitFor();
+    const originalStats=snap.Stats;
+    snap.Stats={Status:"http1_required"};
+    await p.reload();
+    await p.getByText("Telemetry unavailable: TrustTunnel 1.3.1 requires HTTP/1.1",{exact:false}).waitFor();
+    snap.Stats=originalStats;
+    await p.reload();
+    await p.getByText("3.6 Kbps · 9.0 KB").waitFor();
     const open = async (name) =>
       p.getByRole("link", { name, exact: true }).click();
     for (const width of [1366, 820, 390, 320]) {
@@ -109,6 +151,36 @@ test("responsive dashboard and client editor", async () => {
     await p.emulateMedia({colorScheme:"dark"});
     await p.locator('html[data-theme="dark"][data-theme-mode="system"]').waitFor();
     await open("Devices");
+    await p.getByRole("button",{name:"Add client",exact:true}).click();
+    const create=p.locator("dialog");
+    await create.getByLabel("Display name").fill("New Device");
+    const fillUsername=async name=>{
+      await create.getByLabel("Username").fill(name);
+      await create.getByRole("checkbox").check();
+    };
+    const submitCreate=()=>create.getByRole("button",{name:"Add client",exact:true}).click();
+    await fillUsername("bad..name");
+    await submitCreate();
+    assert.ok((await create.getByRole("alert").innerText()).includes("consecutive dots"));
+    assert.equal(submissions,0);
+    await fillUsername("example-device");
+    await submitCreate();
+    assert.ok((await create.getByRole("alert").innerText()).includes("already exists"));
+    assert.equal(submissions,0);
+    await fillUsername("new-device");
+    failure="export_rejected";
+    await submitCreate();
+    await create.getByText("Endpoint profile validation failed",{exact:false}).waitFor();
+    failure="private backend details";
+    await submitCreate();
+    await create.getByText("The result of the change could not be confirmed",{exact:false}).waitFor();
+    assert.ok(!(await create.getByRole("alert").innerText()).includes(failure));
+    failure=undefined;
+    await submitCreate();
+    await create.waitFor({state:"detached"});
+    assert.equal(body.Action,"create");
+    assert.equal(body.Slug,"new-device");
+    assert.ok(!("Password" in body));
     await p.getByLabel("Edit client").click();
     const form = p.locator("dialog");
     await form.getByLabel("Display name").fill("Example device");

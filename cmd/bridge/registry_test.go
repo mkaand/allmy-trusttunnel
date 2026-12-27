@@ -79,7 +79,7 @@ func TestLifecycle(t *testing.T) {
 func TestRecovery(t *testing.T) {
 	dir := t.TempDir()
 	n := 0
-	s := store{filepath.Join(dir, "registry"), dir, func(pair) error { return nil }, func() error {
+	s := store{filepath.Join(dir, "registry"), dir, func(pair,string) error { return nil }, func() error {
 		n++
 		if n == 1 {
 			return m.Invalid
@@ -134,7 +134,7 @@ func TestExportIntegration(t *testing.T) {
 func TestCustomPasswordAndDisabledEdit(t *testing.T) {
  dir:=t.TempDir()
  restarts,checks:=0,0
- s:=store{filepath.Join(dir,"registry"),dir,func(pair)error{checks++;return nil},func()error{restarts++;return nil}}
+ s:=store{filepath.Join(dir,"registry"),dir,func(pair,string)error{checks++;return nil},func()error{restarts++;return nil}}
  p:=sample(t)
  if write(s.path,p.Live)!=nil{t.Fatal("write")}
  if s.commit(req(p,"disable","other",""))!=nil{t.Fatal("disable")}
@@ -165,7 +165,7 @@ func TestLegacyObserveDoesNotBlockManagement(t *testing.T) {
    c.Executable=filepath.Join(dir,"endpoint")
    if err:=os.WriteFile(c.Executable,[]byte("#!/bin/sh\nprintf '1.3.1\\n'\n"),0700);err!=nil{t.Fatal(err)}
    activated:=0
-   db:=store{filepath.Join(dir,"registry"),dir,func(pair)error{return nil},func()error{activated++;return nil}}
+   db:=store{filepath.Join(dir,"registry"),dir,func(pair,string)error{return nil},func()error{activated++;return nil}}
    p:=sample(t)
    if err:=write(db.path,p.Live);err!=nil{t.Fatal(err)}
    b:=broker{config:c,db:db}
@@ -181,6 +181,72 @@ func TestLegacyObserveDoesNotBlockManagement(t *testing.T) {
    if activated!=1||len(clients)!=2||clients[1].Slug!="other"||clients[1].Enabled{t.Fatal("management did not apply")}
    if err:=os.WriteFile(c.Executable,[]byte("#!/bin/sh\nprintf '1.4.0\\n'\n"),0700);err!=nil{t.Fatal(err)}
    if got:=send(req(next,"enable","other",""));got!=http.StatusConflict||activated!=1{t.Fatal("unsupported endpoint accepted")}
+  })
+ }
+}
+
+func TestCreateAndEditValidationTarget(t *testing.T) {
+ dir:=t.TempDir()
+ p:=sample(t)
+ var targets []string
+ activated:=0
+ s:=store{filepath.Join(dir,"registry"),dir,func(candidate pair,target string)error{
+  targets=append(targets,target)
+  rows,err:=candidate.inspect()
+  if err!=nil{return err}
+  if target!="" {
+   for _,row:=range rows{if row.Slug==target&&row.Enabled{return nil}}
+   return m.Invalid
+  }
+  return nil
+ },func()error{activated++;return nil}}
+ if err:=write(s.path,p.Live);err!=nil{t.Fatal(err)}
+ apply:=func(action,slug,newSlug string){
+  t.Helper()
+  if err:=s.commit(req(p,action,slug,newSlug));err!=nil{t.Fatal(action,err)}
+  p,_=s.load()
+ }
+ apply("create","new-device","")
+ apply("rename","new-device","renamed")
+ apply("rotate","renamed","")
+ apply("disable","renamed","")
+ apply("rename","renamed","paused-device")
+ apply("rotate","paused-device","")
+ apply("enable","paused-device","")
+ if strings.Join(targets,",")!="new-device,renamed,renamed,,paused-device"||activated!=5{t.Fatal("wrong validation target or unnecessary activation",targets,activated)}
+ orig,_:=parse(p.Live)
+ if len(orig.rows)!=3 {t.Fatal("existing clients not preserved")}
+ if got:=s.commit(req(p,"create","other",""));got!=m.DuplicateUsername{t.Fatal("duplicate code",got)}
+ stale:=req(p,"create","fresh","");stale.Revision="stale"
+ if got:=s.commit(stale);got!=m.StaleRegistry{t.Fatal("stale code",got)}
+ if activated!=5{t.Fatal("rejected change activated endpoint")}
+}
+
+func TestCreateFailureCodes(t *testing.T) {
+ for _,mode:=range []string{"export","activation","recovery"}{
+  t.Run(mode,func(t *testing.T){
+   dir:=t.TempDir()
+   p:=sample(t)
+   activations:=0
+   s:=store{filepath.Join(dir,"registry"),dir,func(pair,string)error{
+    if mode=="export"{return fmt.Errorf("private exporter details")}
+    return nil
+   },func()error{
+    activations++
+    if mode=="recovery"||activations==1{return m.Invalid}
+    return nil
+   }}
+   if err:=write(s.path,p.Live);err!=nil{t.Fatal(err)}
+   got:=s.commit(req(p,"create","new-device",""))
+   want:=map[string]m.Failure{"export":m.ExportRejected,"activation":m.ActivationRolledBack,"recovery":m.RecoveryRequired}[mode]
+   if got!=want{t.Fatal("safe failure code",got)}
+   now,err:=s.load()
+   if err!=nil||now.fingerprint()!=p.fingerprint(){t.Fatal("registry not restored")}
+   if mode=="export"&&activations!=0{t.Fatal("preflight activated endpoint")}
+   _,err=os.Stat(s.file("pending"))
+   if mode=="recovery" {
+    if err!=nil{t.Fatal("failed recovery must keep journal")}
+   }else if !os.IsNotExist(err){t.Fatal("unexpected pending journal")}
   })
  }
 }

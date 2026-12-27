@@ -102,9 +102,15 @@ func newCatalog(dbPath, sock string) (*catalog, error) {
 			return e
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
-			return m.Invalid
-		}
+		if resp.StatusCode != http.StatusOK {
+   // Only pass fixed codes from the private bridge. Old bridges and malformed
+   // replies remain ambiguous; never forward raw response text.
+   var payload m.FailureResponse
+   if resp.StatusCode==http.StatusConflict && json.NewDecoder(io.LimitReader(resp.Body,1024)).Decode(&payload)==nil {
+    return m.PublicFailure(payload.Code)
+   }
+   return m.ChangeUnconfirmed
+  }
 		return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(response)
 	}
 	return &catalog{db: db, inspect: func(ctx context.Context) (m.Snapshot, error) {
@@ -212,7 +218,8 @@ func (p *panel) route(gate string) http.Handler {
 			defer cancel()
 			result, e := p.update(ctx, op, actor)
 			if e != nil {
-				http.Error(w, "Change rejected. Refresh the list and check for duplicate names or an unavailable endpoint.", 409)
+				w.WriteHeader(http.StatusConflict)
+				send(m.FailureResponse{Code:m.PublicFailure(e)})
 				return
 			}
 			if op.Action == "profile" {

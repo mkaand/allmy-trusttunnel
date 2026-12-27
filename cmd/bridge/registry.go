@@ -88,16 +88,16 @@ func entry(slug string) *toml.Tree {
 	return t
 }
 func (p pair) edit(q m.Request) (pair, error) {
-	if !q.Valid() || q.Revision != p.fingerprint() {
-		return p, m.Invalid
-	}
+	if !q.Valid() {return p, m.InvalidInput}
+ if q.Revision != p.fingerprint() {return p, m.StaleRegistry}
 	current, err := p.inspect()
 	if err != nil {
-		return p, err
+		return p, m.RegistryUnavailable
 	}
+ if q.Action=="create" && len(current)>=2000 {return p,m.ClientLimit}
 	for _, c := range current {
 		if c.Slug == q.NewSlug || q.Action == "create" && c.Slug == q.Slug {
-			return p, m.Invalid
+			return p, m.DuplicateUsername
 		}
 	}
 	a, _ := parse(p.Live)
@@ -121,7 +121,7 @@ func (p pair) edit(q m.Request) (pair, error) {
 		a.rows = append(a.rows, entry(q.Slug))
 	} else {
 		if found == nil {
-			return p, m.Invalid
+			return p, m.MissingClient
 		}
 		item := found.rows[idx]
 		switch q.Action {
@@ -133,7 +133,7 @@ func (p pair) edit(q m.Request) (pair, error) {
 			item.Set("username", q.NewSlug)
 		case "disable", "enable", "delete":
 			if q.Action == "disable" && found != &a || q.Action == "enable" && found != &b {
-				return p, m.Invalid
+				return p, m.InvalidClientState
 			}
 			found.rows = slices.Delete(found.rows, idx, idx+1)
 			if q.Action == "disable" {
@@ -167,7 +167,7 @@ func (p pair) edit(q m.Request) (pair, error) {
 
 type store struct {
 	path, private string
-	verify        func(pair) error
+	verify        func(pair, string) error
 	activate      func() error
 }
 
@@ -284,56 +284,44 @@ func (s store) recover() error {
 	return syncDir(path)
 }
 func (s store) commit(q m.Request) error {
-	lock, e := os.OpenFile(s.file("lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if e != nil {
-		return e
-	}
-	defer lock.Close()
-	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
-		return m.Invalid
-	}
-	if e = s.recover(); e != nil {
-		return e
-	}
-	old, e := s.load()
-	if e != nil {
-		return e
-	}
-	if s.receipt() == q.Nonce || q.Action == "profile" {
-		return m.Invalid
-	}
-	next, e := old.edit(q)
-	if e != nil {
-		return e
-	}
-	if !slices.Equal(old.Live, next.Live) { if e = s.verify(next); e != nil {
-		return e
-	} }
-	now, e := s.load()
-	if e != nil || now.fingerprint() != old.fingerprint() {
-		return m.Invalid
-	}
-	b, _ := json.Marshal(journal{old, next, q.Nonce})
-	if len(b) > 4<<20 {
-		return m.Invalid
-	}
-	if e = write(s.file("pending"), b); e != nil {
-		return e
-	}
-	if e = s.place(old, next); e == nil && !slices.Equal(old.Live, next.Live) {
-		e = s.activate()
-	}
-	if e == nil {
-		check, err := s.load()
-		if err != nil || check.fingerprint() != next.fingerprint() {
-			e = m.Invalid
-		}
-	}
-	if e == nil {
-		e = write(s.file("receipt"), []byte(q.Nonce))
-	}
-	if err := s.recover(); err != nil {
-		return err
-	}
-	return e
+ lock, e := os.OpenFile(s.file("lock"), os.O_CREATE|os.O_RDWR, 0600)
+ if e != nil {return m.RegistryWriteFailed}
+ defer lock.Close()
+ if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {return m.RegistryBusy}
+ if e = s.recover(); e != nil {return m.RecoveryRequired}
+ old, e := s.load()
+ if e != nil {return m.RegistryUnavailable}
+ if s.receipt() == q.Nonce || q.Action == "profile" {return m.InvalidInput}
+ next, e := old.edit(q)
+ if e != nil {return m.PublicFailure(e)}
+ liveChanged := !slices.Equal(old.Live,next.Live)
+ if liveChanged {
+  // Validate the affected active client, not an unrelated first registry row.
+  // Removing an active client still validates a remaining row (or the sentinel).
+  target := q.Slug
+  if q.Action=="rename" {target=q.NewSlug}
+  if q.Action=="delete" || q.Action=="disable" {target=""}
+  if e=s.verify(next,target);e!=nil{return m.ExportRejected}
+ }
+ now,e:=s.load()
+ if e!=nil{return m.RegistryUnavailable}
+ if now.fingerprint()!=old.fingerprint(){return m.StaleRegistry}
+ b,_:=json.Marshal(journal{old,next,q.Nonce})
+ if len(b)>4<<20{return m.ClientLimit}
+ if e=write(s.file("pending"),b);e!=nil{return m.RegistryWriteFailed}
+ var failure error
+ if e=s.place(old,next);e!=nil {
+  failure=m.RegistryWriteFailed
+ } else if liveChanged {
+  if e=s.activate();e!=nil {failure=m.ActivationRolledBack}
+ }
+ if failure==nil {
+  check,err:=s.load()
+  if err!=nil||check.fingerprint()!=next.fingerprint(){failure=m.ChangeUnconfirmed}
+ }
+ if failure==nil {
+  if e=write(s.file("receipt"),[]byte(q.Nonce));e!=nil {failure=m.ChangeUnconfirmed}
+ }
+ if err:=s.recover();err!=nil{return m.RecoveryRequired}
+ return failure
 }
