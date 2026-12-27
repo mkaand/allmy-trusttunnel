@@ -148,17 +148,18 @@ func (c *catalog) update(ctx context.Context, op change, who string) (m.Profile,
 	defer c.lock.Unlock()
 	var empty m.Profile
 	snap, e := c.refresh(ctx)
-	if e != nil || snap.ReadOnly || op.Revision != snap.Revision || (op.Password != "" && op.Action != "rotate") {
-		return empty, m.Invalid
-	}
+	if e!=nil{return empty,m.RegistryUnavailable}
+ if snap.ReadOnly{return empty,m.UnsupportedEndpoint}
+ if op.Revision=="" || op.Revision!=snap.Revision{return empty,m.StaleRegistry}
+ if op.Password!="" && op.Action!="rotate"{return empty,m.InvalidInput}
 	if op.Action == "retention" {
 		if !slices.Contains([]int{7, 30, 90, 180}, op.Retention) {
-			return empty, m.Invalid
+			return empty, m.InvalidInput
 		}
 		op = change{Action: "retention", Retention: op.Retention}
 	} else {
 		if !m.Valid(op.Slug) {
-			return empty, m.Invalid
+			return empty, m.InvalidUsername
 		}
 		var current *m.Client
 		for i := range snap.Clients {
@@ -167,21 +168,22 @@ func (c *catalog) update(ctx context.Context, op change, who string) (m.Profile,
 				current = v
 			}
 			if op.NewSlug != "" && op.NewSlug != op.Slug && v.Slug == op.NewSlug {
-				return empty, m.Invalid
+				return empty, m.DuplicateUsername
 			}
 		}
-		if (op.Action == "create") != (current == nil) {
-			return empty, m.Invalid
-		}
+		if op.Action=="create" {
+   if current!=nil{return empty,m.DuplicateUsername}
+   if len(snap.Clients)>=2000{return empty,m.ClientLimit}
+  } else if current==nil {return empty,m.MissingClient}
 		switch op.Action {
 		case "edit", "create":
 			op.Label = strings.TrimSpace(op.Label)
 			if op.Label == "" || len(op.Label) > 128 || len(op.Notes) > 1500 || !slices.Contains([]string{"Desktop", "Laptop", "Tablet", "Phone", "Router", "Server", "Other"}, op.Type) {
-				return empty, m.Invalid
+				return empty, m.InvalidInput
 			}
 			if op.Action == "edit" {
 				if !m.Valid(op.NewSlug) {
-					return empty, m.Invalid
+					return empty, m.InvalidUsername
 				}
 				if op.NewSlug != op.Slug {
 					op.Action = "rename"
@@ -190,11 +192,10 @@ func (c *catalog) update(ctx context.Context, op change, who string) (m.Profile,
 				}
 			}
 		case "enable", "disable", "delete", "rotate", "profile":
-			if op.NewSlug != "" || op.Action == "profile" && !current.Enabled {
-				return empty, m.Invalid
-			}
+			if op.NewSlug!=""{return empty,m.InvalidInput}
+   if (op.Action=="profile"||op.Action=="disable")&&!current.Enabled || op.Action=="enable"&&current.Enabled {return empty,m.InvalidClientState}
 		default:
-			return empty, m.Invalid
+			return empty, m.InvalidInput
 		}
 	}
 	id := make([]byte, 16)
@@ -206,9 +207,8 @@ func (c *catalog) update(ctx context.Context, op change, who string) (m.Profile,
  j := intent{op, who, hex.EncodeToString(id), time.Now().Unix()}
  q := m.Request{Action: op.Action, Slug: op.Slug, NewSlug: op.NewSlug, Nonce: j.Tracking, Revision: op.Revision, Confirm: op.Confirm, Password: password}
 	local := op.Action == "edit" || op.Action == "retention"
-	if !local && !q.Valid() {
-		return empty, m.Invalid
-	}
+	if !local && q.Action!="profile" && !q.Confirm {return empty,m.ConfirmationRequired}
+ if !local && !q.Valid() {return empty,m.InvalidInput}
 	b, _ := json.Marshal(j)
 	if _, e = c.db.Exec("INSERT INTO intent VALUES(1,?)", b); e != nil {
 		return empty, e

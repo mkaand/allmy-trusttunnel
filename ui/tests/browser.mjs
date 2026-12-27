@@ -10,7 +10,7 @@ test("responsive dashboard and client editor", async () => {
     p.setDefaultTimeout(7500);
     const errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
-    let body;
+    let body, failure, submissions=0;
     const client = {
       Type: "Tablet",
       Slug: "example-device",
@@ -57,6 +57,8 @@ test("responsive dashboard and client editor", async () => {
         });
       if (url.pathname === "/api/clients") {
         body = r.request().postDataJSON();
+        submissions++;
+        if(failure)return r.fulfill({status:409,json:{code:failure}});
         return r.fulfill({ json: {} });
       }
       const name = url.pathname === "/" ? "/index.html" : url.pathname;
@@ -149,6 +151,36 @@ test("responsive dashboard and client editor", async () => {
     await p.emulateMedia({colorScheme:"dark"});
     await p.locator('html[data-theme="dark"][data-theme-mode="system"]').waitFor();
     await open("Devices");
+    await p.getByRole("button",{name:"Add client",exact:true}).click();
+    const create=p.locator("dialog");
+    await create.getByLabel("Display name").fill("New Device");
+    const fillUsername=async name=>{
+      await create.getByLabel("Username").fill(name);
+      await create.getByRole("checkbox").check();
+    };
+    const submitCreate=()=>create.getByRole("button",{name:"Add client",exact:true}).click();
+    await fillUsername("bad..name");
+    await submitCreate();
+    assert.ok((await create.getByRole("alert").innerText()).includes("consecutive dots"));
+    assert.equal(submissions,0);
+    await fillUsername("example-device");
+    await submitCreate();
+    assert.ok((await create.getByRole("alert").innerText()).includes("already exists"));
+    assert.equal(submissions,0);
+    await fillUsername("new-device");
+    failure="export_rejected";
+    await submitCreate();
+    await create.getByText("Endpoint profile validation failed",{exact:false}).waitFor();
+    failure="private backend details";
+    await submitCreate();
+    await create.getByText("The result of the change could not be confirmed",{exact:false}).waitFor();
+    assert.ok(!(await create.getByRole("alert").innerText()).includes(failure));
+    failure=undefined;
+    await submitCreate();
+    await create.waitFor({state:"detached"});
+    assert.equal(body.Action,"create");
+    assert.equal(body.Slug,"new-device");
+    assert.ok(!("Password" in body));
     await p.getByLabel("Edit client").click();
     const form = p.locator("dialog");
     await form.getByLabel("Display name").fill("Example device");

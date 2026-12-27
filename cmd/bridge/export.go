@@ -52,12 +52,13 @@ func checkLink(link, hostname, endpoint, slug, pass string) bool {
 	}
 	return fields[1] == hostname && fields[2] == endpoint && fields[5] == slug && fields[6] == pass && (fields[7] == "" || fields[7] == "\x00") && (fields[9] == "" || fields[9] == "\x01") && fields[8] == ""
 }
-func (c Settings) check(p pair) error {
+func (c Settings) check(p pair, target string) error {
 	live, e := parse(p.Live)
 	if e != nil || len(live.rows) == 0 {
 		return m.Invalid
 	}
-	_, e = c.generate(p, live.rows[0].Get("username").(string))
+	if target == "" { target, _ = live.rows[0].Get("username").(string) }
+	_, e = c.generate(p, target)
 	return e
 }
 func (c Settings) generate(p pair, slug string) (m.Profile, error) {

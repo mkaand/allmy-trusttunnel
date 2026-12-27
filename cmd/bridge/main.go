@@ -216,29 +216,32 @@ func (b *broker) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	fail := func() { http.Error(w, "registry unavailable or request rejected", 409) }
+	fail := func(code m.Failure) {
+  w.WriteHeader(http.StatusConflict)
+  json.NewEncoder(w).Encode(m.FailureResponse{Code:code})
+ }
 	if r.Method == "GET" && r.URL.Path == "/v1/snapshot" {
 		if b.cached.Refreshed+20 <= time.Now().Unix() {
 			snap, e := b.config.snapshot()
 			if e != nil {
-				fail()
+				fail(m.RegistryUnavailable)
 				return
 			}
 			b.cached = snap
 		}
 		if _, err := os.Lstat(b.db.file("pending")); !os.IsNotExist(err) {
-			fail()
+			fail(m.RecoveryRequired)
 			return
 		}
 		snap := b.cached
 		p, e := b.db.load()
 		if e != nil {
-			fail()
+			fail(m.RegistryUnavailable)
 			return
 		}
 		snap.Clients, e = p.inspect()
 		if e != nil {
-			fail()
+			fail(m.RegistryUnavailable)
 			return
 		}
 		// Only current registry usernames are exposed; never return runtime IPs.
@@ -257,34 +260,33 @@ func (b *broker) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ver, err := b.config.execute(b.config.Executable, "--version")
-	if err != nil || strings.TrimPrefix(ver, "v") != "1.3.1" {
-		fail()
+	if err != nil {fail(m.RegistryUnavailable);return}
+ if strings.TrimPrefix(ver, "v") != "1.3.1" {
+		fail(m.UnsupportedEndpoint)
 		return
 	}
 	var q m.Request
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&q) != nil || decoder.Decode(&struct{}{}) != io.EOF || !q.Valid() {
-		fail()
+		fail(m.InvalidInput)
 		return
 	}
 	if q.Action == "profile" {
 		p, e := b.db.load()
-		if e != nil || p.fingerprint() != q.Revision {
-			fail()
-			return
-		}
+		if e != nil {fail(m.RegistryUnavailable);return}
+  if p.fingerprint()!=q.Revision {fail(m.StaleRegistry);return}
 		out, e := b.config.generate(p, q.Slug)
 		if e != nil {
-			fail()
+			fail(m.ProfileUnavailable)
 			return
 		}
 		json.NewEncoder(w).Encode(out)
 		return
 	}
 	b.cached = m.Snapshot{}
-	if b.db.commit(q) != nil {
-		fail()
+	if err:=b.db.commit(q);err!=nil {
+		fail(m.PublicFailure(err))
 		return
 	}
 	fmt.Fprint(w, "{}")
