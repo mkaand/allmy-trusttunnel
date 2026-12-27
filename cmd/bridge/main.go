@@ -121,9 +121,8 @@ func (c *Settings) discover() error {
 			c.Probe = listen
 		}
 	}
-	if c.Profile == "" {
-		c.Profile = "TrustTunnel"
-	}
+	// Retain the legacy JSON field for existing installations; exports use a fixed name.
+	c.Profile = profileName
 	return nil
 }
 func (c Settings) endpoint() string { return net.JoinHostPort(c.Address, strconv.Itoa(c.Port)) }

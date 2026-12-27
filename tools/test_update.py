@@ -27,6 +27,24 @@ class ReleaseSafety(unittest.TestCase):
         u.replace(u.binary, bytes([2]))
         u.replace(u.previous, bytes([1]))
 
+    def test_repository_visibility(self):
+        repo = "example/console"
+        private = dict(private=True, id=123, full_name=repo)
+        public = dict(private=False, id=123, full_name=repo)
+        u.check_repository(private, repo, 123)
+        u.check_repository(private, repo, 123, True)
+        u.check_repository(public, repo, 123, True)
+        for info, name, repo_id, allow in (
+            (public, repo, 123, False),
+            (public, repo, 123, "true"),
+            (public, repo, 124, True),
+            (public, "example/other", 123, True),
+            (dict(public, private=None), repo, 123, True),
+            (dict(public, id=True), repo, True, True),
+        ):
+            with self.assertRaises(ValueError):
+                u.check_repository(info, name, repo_id, allow)
+
     def test_digest_required(self):
         for img in ["ghcr.io/example/console:latest", "ghcr.io/example/other@sha256:" + "a"*64]:
             with self.assertRaises(ValueError):

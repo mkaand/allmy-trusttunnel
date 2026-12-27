@@ -10,6 +10,8 @@ import (
 	"strings"
 )
 
+const profileName = "AllMy TrustTunnel"
+
 func field(data *[]byte) (int, bool) {
 	b := *data
 	if len(b) == 0 {
@@ -50,7 +52,8 @@ func checkLink(link, hostname, endpoint, slug, pass string) bool {
 		fields[key] = string(b[:size])
 		b = b[size:]
 	}
-	return fields[1] == hostname && fields[2] == endpoint && fields[5] == slug && fields[6] == pass && (fields[7] == "" || fields[7] == "\x00") && (fields[9] == "" || fields[9] == "\x01") && fields[8] == ""
+	// TrustTunnel v1.3.1 TlvTag::Name is 0x0C.
+	return fields[12] == profileName && fields[1] == hostname && fields[2] == endpoint && fields[5] == slug && fields[6] == pass && (fields[7] == "" || fields[7] == "\x00") && (fields[9] == "" || fields[9] == "\x01") && fields[8] == ""
 }
 func (c Settings) check(p pair, target string) error {
 	live, e := parse(p.Live)
@@ -108,7 +111,7 @@ func (c Settings) generate(p pair, slug string) (m.Profile, error) {
 			return result, e
 		}
 	}
-	args := []string{path("main"), path("hosts"), "-c", slug, "-a", c.endpoint(), "--name", c.Profile + " · " + slug}
+	args := []string{path("main"), path("hosts"), "-c", slug, "-a", c.endpoint(), "--name", profileName}
 	for _, dns := range c.Resolvers {
 		args = append(args, "--dns-upstream", dns)
 	}
@@ -121,7 +124,7 @@ func (c Settings) generate(p pair, slug string) (m.Profile, error) {
 		return result, e
 	}
 	addr, _ := ep.GetArray("addresses").([]string)
-	if !slices.Equal(addr, []string{c.endpoint()}) || ep.Get("hostname") != c.Hostname || ep.Get("username") != slug || ep.Get("password") != pass || ep.Get("skip_verification") != false || ep.Get("upstream_protocol") != c.Protocol {
+	if ep.Get("name") != profileName || !slices.Equal(addr, []string{c.endpoint()}) || ep.Get("hostname") != c.Hostname || ep.Get("username") != slug || ep.Get("password") != pass || ep.Get("skip_verification") != false || ep.Get("upstream_protocol") != c.Protocol {
 		return result, m.Invalid
 	}
 	text, e := c.execute(c.Executable, append(args, "--format", "deeplink")...)
